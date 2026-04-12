@@ -113,7 +113,16 @@ BASE_MASKS = [
     [0, 0, 1,  0, 0, 0,  0, 1, 0],   # Shape 4
 ]
 
-target = Elephant**3 * Lion**1 * Zebra**1 * Gazelle**2 * Rhino**1
+DEFAULT_TARGET = Elephant**3 * Lion**1 * Zebra**1 * Gazelle**2 * Rhino**1
+
+_ANIMAL_BY_CHAR = {'E': Elephant, 'L': Lion, 'Z': Zebra, 'G': Gazelle, 'R': Rhino}
+
+def _target_from_dict(d: dict) -> int:
+    """Convert {'E': 3, 'L': 1, ...} → prime-product integer."""
+    r = 1
+    for ch, cnt in d.items():
+        r *= _ANIMAL_BY_CHAR[ch] ** cnt
+    return r
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -145,14 +154,26 @@ _PQ_TABLE_WITH_FLIP = _build_pq_table(allow_flip=True)
 
 # ── Solver (v3: pruned per-quadrant with module-level lookup table) ───────────
 
-def solve(allow_flip: bool) -> list[tuple]:
+def solve(allow_flip: bool = True, target: int | dict | None = None) -> list[tuple]:
     """Return list of (order, masks-tuple) that satisfy target.
+
+    Args:
+        allow_flip: include horizontal-flip orientations.
+        target: prime-product int, or dict like {'E':3,'L':1,...}, or None
+                for the default puzzle target.
 
     Roughly 200× faster than v2 due to:
       1. Per-(shape,quadrant) product→orientations tables built once at import.
       2. Divisibility pruning: only ~108/356/775 iterations at Q0/Q1/Q2 levels.
       3. Q3 resolved via O(1) dict lookup; only 5 hits across all 24 orders.
     """
+    if target is None:
+        tgt = DEFAULT_TARGET
+    elif isinstance(target, dict):
+        tgt = _target_from_dict(target)
+    else:
+        tgt = target
+
     pq_table = _PQ_TABLE_WITH_FLIP if allow_flip else _PQ_TABLE_NO_FLIP
 
     seen: set[tuple] = set()
@@ -162,9 +183,9 @@ def solve(allow_flip: bool) -> list[tuple]:
         s0, s1, s2, s3 = order
 
         for p0, ois0 in pq_table[(s0, 0)].items():
-            if target % p0:
+            if tgt % p0:
                 continue
-            r0 = target // p0
+            r0 = tgt // p0
 
             for p1, ois1 in pq_table[(s1, 1)].items():
                 if r0 % p1:
@@ -266,3 +287,15 @@ if __name__ == '__main__':
 
         for i, (order, masks) in enumerate(sols):
             print_solution(i + 1, order, masks)
+
+    # Custom target tests
+    print(f"\n{'#' * 50}")
+    print("# Custom target tests")
+    print(f"{'#' * 50}")
+    for tgt, expect in [
+        ({'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1}, 23),
+        ({'E': 3, 'G': 3, 'R': 1}, 5),
+    ]:
+        s = solve(target=tgt)
+        ok = 'OK' if len(s) == expect else 'FAIL'
+        print(f"  {tgt} -> {len(s)} solutions (expect {expect}) [{ok}]")
