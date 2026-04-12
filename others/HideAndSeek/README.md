@@ -123,21 +123,28 @@
 
 ## 通用接口
 
-v3 / v4 / main 均支持自定义目标：
+所有版本（v2 / v3 / v4 / main / final）共享**统一的接口**：
 
 ```python
-from solve_v3 import solve     # 或 solve_v4, main
+solve(target: dict[str, int] | None = None) -> list[dict]
+```
+
+- **参数** `target`：dict 形式指定各动物目标数量，未指定的动物默认为 0。`None` 使用默认目标。
+- **返回值**：每个解是一个 dict，包含 `'assignment': [(shape_idx, quad_idx, orient_idx), ...] x 4`
+
+```python
+from solve_v4 import solve     # 或 solve_v2, solve_v3, main, solve_final
 
 # 原题目标（默认）
 sols = solve()                                             # 13 个解
 
-# 自定义目标 — dict 形式（只需指定关注的动物，其余默认为 0）
-sols = solve(target={'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1})   # 23 个解
-sols = solve(target={'E': 3, 'G': 3, 'R': 1})                     # 5 个解
+# 自定义目标（只需指定关注的动物，其余默认为 0）
+sols = solve({'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1})   # 23 个解
+sols = solve({'E': 3, 'G': 3, 'R': 1})                     # 5 个解
 
-# 自定义目标 — 素数积形式（v3 / v4）
-from solve_v3 import Elephant, Lion, Gazelle, Rhino
-sols = solve(target=Elephant**2 * Lion**2 * Gazelle**2 * Rhino)   # 23 个解
+# 解的结构
+sols[0]  # {'assignment': [(0, 0, 1), (2, 1, 2), (1, 2, 0), (3, 3, 0)]}
+         #   shape 0 → Q0 orient#1, shape 2 → Q1 orient#2, ...
 ```
 
 ---
@@ -252,41 +259,85 @@ Phase 1: 遍历 Q23 combos, 两级整除剪枝 → 建 {prod23: [(oa,ob),...]} h
 Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
 ```
 
-实测性能（best of 3 × 20000 runs）：
-- 默认目标：**~98 µs**（vs main ~136 µs，**快 28%**）
-- 自定义目标：**~114 µs**（vs main ~151 µs，**快 25%**）
+实测性能（best of 3 rounds）：
+- 默认目标：**~107 µs**（vs main ~146 µs，**快 27%**）
+- 自定义目标：**~112 µs**（vs main ~156 µs，**快 28%**）
 
 ---
 
 ## 📊 各版本性能对比
 
-> CPython 3.x · `flip=True`（旋转+翻转）· best of 3 × 20000 次
+> CPython 3.x · `flip=True`（旋转+翻转）· best of 3 rounds
 
 ### 热路径（steady-state，反复调用）
 
-| 版本 | 文件 | 算法亮点 | 默认目标 | 自定义目标 |
-|:----:|:----:|:--------:|:--------:|:----------:|
-| v1 | `solve.py`    | 素数积编码 + 全量穷举             | ~31 ms   | —       |
-| v2 | `solve_v2.py` | 加入翻转支持                       | ~31 ms   | —       |
-| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 + O(1) Q3 | ~143 µs  | ~222 µs |
-| main | `main.py`   | MITM + SWAR + 两两预计算           | ~136 µs  | ~151 µs |
-| v4 | `solve_v4.py` | v3 + 位掩码 + 预提取列表 + 紧凑 key | **~93 µs** | ~123 µs |
-| final | `solve_final.py` | main MITM + 素数积替换 SWAR  | ~98 µs  | **~114 µs** |
+| 版本 | 文件 | 算法亮点 | 默认目标 | 通用目标均值 | vs v2 |
+|:----:|:----:|:--------:|:--------:|:----------:|:-----:|
+| v2 | `solve_v2.py` | 素数积 + 全量穷举（基准）          | ~35 ms   | ~35 ms  | 1×      |
+| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 + O(1) Q3 | ~142 µs  | ~116 µs | ~300×   |
+| main | `main.py`   | MITM + SWAR + 两两预计算           | ~122 µs  | ~97 µs  | ~360×   |
+| v4 | `solve_v4.py` | v3 + 位掩码 + 预提取列表 + 紧凑 key | **~82 µs** | **~69 µs** | **~500×** |
+| final | `solve_final.py` | main MITM + 素数积替换 SWAR  | ~82 µs   | ~74 µs  | ~470×   |
 
-> v4 和 final 互有胜负：v4 默认目标略快（无 Phase 1 hash 构建），  
-> final 自定义目标更快（MITM 的 O(1) 查找在更多有解 order 时收益更大）。
+> "通用目标均值"= 7 个不同自定义目标（含 0 解、少解、多解场景）的平均热路径时间。  
+> v4 和 final 互有胜负，总体 v4 略快；完整多目标对比见 `python bench_solvers.py`。
 
-### 冷启动（import + 首次 solve，subprocess 15 次中位数）
+### 冷启动（import + 首次 solve **通用目标**，subprocess 中位数）
 
-| 版本 | 冷启动时间 | 说明 |
-|:----:|:----------:|:----:|
-| v3   | ~4.7 ms    | 预计算积表（list-of-list 方向） |
-| main | **~1.9 ms** | 预计算两两 SWAR 表（最轻量） |
-| v4   | ~5.2 ms    | 预计算位掩码积表 + 24 排列打包 |
-| final | ~5.5 ms   | 两两 combo 展开（import 最重） |
+> 使用自定义目标 `{'E':2,'L':2,'Z':1,'G':2,'R':1}` 测试首次调用，
+> 确保不受默认目标预计算的影响。
+
+| 版本 | import | 首次 solve | 总计 |
+|:----:|:------:|:----------:|:----:|
+| v2   | ~3.9 ms | ~36 ms    | ~40 ms |
+| v3   | ~4.4 ms | ~0.2 ms   | ~4.7 ms |
+| main | **~1.8 ms** | ~0.2 ms | **~2.0 ms** |
+| v4   | ~4.3 ms | ~0.2 ms   | ~4.5 ms |
+| final | ~6.1 ms | ~0.2 ms  | ~6.3 ms |
 
 > 💡 **各版本各有所长：**
-> - **main.py**：冷启动最快（~1.9 ms），适合一次性调用场景
-> - **v4**：默认目标热路径最快（~93 µs），纯数据结构优化
-> - **final**：自定义目标热路径最快（~114 µs），素数积精确过滤 + MITM
-> - 所有版本（v3/v4/main/final）均支持自定义 target，无特化作弊
+> - **main.py**：冷启动最快（~2 ms），适合一次性调用场景
+> - **v4**：通用目标热路径最快（~69 µs），纯数据结构优化
+> - **final**：main 的 MITM 框架 + 素数积精确过滤，热路径仅次于 v4
+> - 所有版本均支持自定义 target，统一接口，无特化作弊
+
+---
+
+## 🧪 测试与基准
+
+### 正确性测试
+
+```bash
+python test_solvers.py        # 25 个测试用例，交叉验证全部 5 个 solver（v2/v3/main/v4/final）
+python test_solvers.py -v     # 详细输出
+```
+
+覆盖内容：
+- 25 种目标组合的解数量交叉验证（v2 × v3 × main × v4 × final，全部 5 个 solver）
+- 每个解的素数积验证（确保实际满足目标）
+- 零解目标（不可能的组合）
+- 最小目标（1E1L1Z1G1R → 53 解）
+- 单动物目标、重型目标等边界情况
+
+### 性能基准
+
+```bash
+python bench_solvers.py           # 完整基准
+python bench_solvers.py --quick   # 快速模式（~30 秒）
+```
+
+输出包含：
+- **热路径表格**：8 种目标 × 5 个 solver，标注每个目标的最快版本和 vs v2 加速比
+- **冷启动表格**：import 时间 + 首次 solve 时间 + 总计
+
+### 各 solver 内置测试
+
+每个 solver 文件均可独立运行，内含 13 个目标的自测：
+
+```bash
+python solve_v2.py     # v2 自测 + 解展示
+python solve_v3.py     # v3 自测 + 解展示
+python solve_v4.py     # v4 自测 + 解展示
+python main.py         # main 自测 + benchmark
+python solve_final.py  # final 自测 + benchmark + 解展示
+```

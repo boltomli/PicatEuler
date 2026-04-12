@@ -189,11 +189,16 @@ _Q23_LIST = list(_Q23.items())
 
 # ── Solver ────────────────────────────────────────────────────────────────────
 
-def solve(target: int | dict | None = None) -> list:
-    """Return list of solution tuples (s0,s1,s2,s3, o0,o1,o2,o3).
+def solve(target: dict[str, int] | None = None) -> list[dict]:
+    """Solve the Hide and Seek puzzle.
 
     Args:
-        target: prime-product int, or dict like {'E':3,...}, or None for default.
+        target: desired animal counts, e.g. {'E': 3, 'L': 1, ...}.
+                Unspecified animals default to 0. None = default puzzle target.
+
+    Returns:
+        List of solution dicts each containing:
+          'assignment': [(shape_idx, quad_idx, orient_idx), ...] x4
     """
     if target is None:
         tgt = DEFAULT_TARGET
@@ -203,14 +208,12 @@ def solve(target: int | dict | None = None) -> list:
         tgt = target
 
     # Phase 1: build Q23 hash tables with two-level divisibility pruning
-    # Level 1: skip entire orient_a group if tgt % prod_a_q2 != 0
-    # Level 2: skip individual (oa,ob) if tgt % prod23 != 0
     h23 = {}
     for key, groups in _Q23_LIST:
         tbl = {}
         for prod_a, oa, inner in groups:
             if tgt % prod_a:
-                continue       # skip all ob for this oa
+                continue
             for prod23, ob in inner:
                 if tgt % prod23:
                     continue
@@ -222,8 +225,8 @@ def solve(target: int | dict | None = None) -> list:
             h23[key] = tbl
 
     # Phase 2: probe Q01 combos against Q23 hash tables
-    raw = []
-    ra = raw.append
+    solutions = []
+    sa = solutions.append
     h23_get = h23.get
     for s0, s1, s2, s3, q01_combos, q23_key in _PERMS_PACKED:
         h2 = h23_get(q23_key)
@@ -233,40 +236,42 @@ def solve(target: int | dict | None = None) -> list:
         for prod01, oa, ob in q01_combos:
             if tgt % prod01:
                 continue
-            needed = tgt // prod01   # = prod23 needed
+            needed = tgt // prod01
             ms = h2g(needed)
             if ms is not None:
                 for o2, o3 in ms:
-                    ra((s0, s1, s2, s3, oa, ob, o2, o3))
+                    sa({'assignment': [
+                        (s0, 0, oa), (s1, 1, ob),
+                        (s2, 2, o2), (s3, 3, o3),
+                    ]})
 
-    return raw
+    return solutions
 
 # ── Pretty-print ──────────────────────────────────────────────────────────────
 
-def format_solution(sol):
-    s0, s1, s2, s3, o0, o1, o2, o3 = sol
-    board = [['?'] * 6 for _ in range(6)]
-    for si, qi, oi in [(s0,0,o0), (s1,1,o1), (s2,2,o2), (s3,3,o3)]:
+def format_solution(sol: dict) -> str:
+    """Render a solution as a 6x6 ASCII board."""
+    board_out = [['?'] * 6 for _ in range(6)]
+    for si, qi, oi in sol['assignment']:
         m = _ORIS[si][oi]
         ro = (qi // 2) * 3
         co = (qi % 2) * 3
         for p in range(9):
             r, c = divmod(p, 3)
             if m & (1 << (8 - p)):
-                board[ro+r][co+c] = f' {SYM[QUADS[qi][p]]}'
+                board_out[ro+r][co+c] = f' {SYM[QUADS[qi][p]]}'
             else:
-                board[ro+r][co+c] = '##'
-    return '\n'.join('  '.join(f'{board[r][c]:>2s}' for c in range(6))
+                board_out[ro+r][co+c] = '##'
+    return '\n'.join('  '.join(f'{board_out[r][c]:>2s}' for c in range(6))
                      for r in range(6))
 
-def print_solutions(solutions):
+def print_solutions(solutions: list[dict]):
     sn = ['Shape1', 'Shape2', 'Shape3', 'Shape4']
     qn = ['Q0(TL)', 'Q1(TR)', 'Q2(BL)', 'Q3(BR)']
     print(f'\nTotal: {len(solutions)} solutions\n')
     for i, sol in enumerate(solutions):
-        s0, s1, s2, s3, o0, o1, o2, o3 = sol
         print(f'=== Solution {i+1} ===')
-        for si, qi, oi in [(s0,0,o0), (s1,1,o1), (s2,2,o2), (s3,3,o3)]:
+        for si, qi, oi in sol['assignment']:
             print(f'  {sn[si]} -> {qn[qi]}  orient #{oi}')
         print()
         print(format_solution(sol))
@@ -295,9 +300,19 @@ if __name__ == '__main__':
 
     print()
     for tgt, expect in [
-        (None, 13),
-        ({'E':2,'L':2,'Z':1,'G':2,'R':1}, 23),
-        ({'E':3,'G':3,'R':1}, 5),
+        (None,                                         13),
+        ({'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1},  23),
+        ({'E': 3, 'G': 3, 'R': 1},                     5),
+        ({'E': 1, 'L': 1, 'Z': 2, 'G': 2, 'R': 2},    9),
+        ({'E': 2, 'L': 1, 'Z': 1, 'G': 1, 'R': 3},   20),
+        ({'E': 4, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},    7),
+        ({'E': 1, 'L': 2, 'Z': 2, 'G': 1, 'R': 2},   29),
+        ({'E': 2, 'L': 2, 'Z': 2, 'G': 2},            12),
+        ({'E': 1, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},   53),
+        ({'L': 3, 'G': 3, 'R': 2},                      3),
+        ({'E': 1, 'L': 1, 'Z': 3, 'G': 1, 'R': 2},   13),
+        ({'E': 8},                                       0),
+        ({'G': 5, 'R': 3},                               0),
     ]:
         s = solve(tgt)
         ok = 'OK' if len(s) == expect else 'FAIL'

@@ -95,28 +95,69 @@ BASE_MASKS = [
 ]
 
 # Target: product of (animal_value ** exposed_count)
-target = Elephant**3 * Lion**1 * Zebra**1 * Gazelle**2 * Rhino**1
+DEFAULT_TARGET = Elephant**3 * Lion**1 * Zebra**1 * Gazelle**2 * Rhino**1
+
+_ANIMAL_BY_CHAR = {'E': Elephant, 'L': Lion, 'Z': Zebra, 'G': Gazelle, 'R': Rhino}
+
+def _target_from_dict(d: dict) -> int:
+    """Convert {'E': 3, 'L': 1, ...} → prime-product integer."""
+    r = 1
+    for ch, cnt in d.items():
+        r *= _ANIMAL_BY_CHAR[ch] ** cnt
+    return r
+
+# Pre-build orientation index: (shape_idx, orient_tuple) → orient_idx
+_ALL_ORIS = [orientations(b, allow_flip=True) for b in BASE_MASKS]
+_ORI_INDEX: dict[tuple[int, tuple], int] = {}
+for _s, _oris in enumerate(_ALL_ORIS):
+    for _idx, _o in enumerate(_oris):
+        _ORI_INDEX[(_s, tuple(_o))] = _idx
+
+board_q = [board[q * 9:(q + 1) * 9] for q in range(4)]
 
 # ── Solver ──────────────────────────────────────────────────────────────────
 
-def solve(allow_flip: bool) -> list[tuple]:
-    """Return list of unique mask-tuples (length 36) that satisfy target."""
-    all_masks = [orientations(b, allow_flip) for b in BASE_MASKS]
+def solve(target: dict[str, int] | None = None) -> list[dict]:
+    """Solve the Hide and Seek puzzle.
+
+    Args:
+        target: desired animal counts, e.g. {'E': 3, 'L': 1, ...}.
+                Unspecified animals default to 0. None = default puzzle target.
+
+    Returns:
+        List of solution dicts each containing:
+          'assignment': [(shape_idx, quad_idx, orient_idx), ...] x4
+    """
+    if target is None:
+        tgt = DEFAULT_TARGET
+    elif isinstance(target, dict):
+        tgt = _target_from_dict(target)
+    else:
+        tgt = target
+
+    all_masks = [orientations(b, allow_flip=True) for b in BASE_MASKS]
     seen = set()
     solutions = []
+    ori_idx = _ORI_INDEX
 
     for order in permutations(range(4)):
-        for combo in product(all_masks[order[0]], all_masks[order[1]],
-                             all_masks[order[2]], all_masks[order[3]]):
+        s0, s1, s2, s3 = order
+        for combo in product(all_masks[s0], all_masks[s1],
+                             all_masks[s2], all_masks[s3]):
             masks = tuple(chain.from_iterable(combo))
             if masks in seen:
                 continue
             result = 1
             for i, cell in enumerate(board):
                 result *= cell ** masks[i]
-            if result == target:
+            if result == tgt:
                 seen.add(masks)
-                solutions.append((order, masks))
+                solutions.append({'assignment': [
+                    (s0, 0, ori_idx[(s0, tuple(combo[0]))]),
+                    (s1, 1, ori_idx[(s1, tuple(combo[1]))]),
+                    (s2, 2, ori_idx[(s2, tuple(combo[2]))]),
+                    (s3, 3, ori_idx[(s3, tuple(combo[3]))]),
+                ]})
     return solutions
 
 # ── Pretty-print ────────────────────────────────────────────────────────────
@@ -134,13 +175,16 @@ def _visible_row(mask9, cells9, row):
             parts.append('███')
     return ''.join(parts)
 
-def print_solution(n: int, order: tuple, masks: tuple):
-    q_masks = [list(masks[q*9:(q+1)*9]) for q in range(4)]
-    q_cells = [board[q*9:(q+1)*9]       for q in range(4)]
+def print_solution(n: int, sol: dict):
+    assignment = sol['assignment']
+    all_oris = _ALL_ORIS
 
-    shape_at = ['?'] * 4          # shape_at[quadrant] = shape label
-    for piece, quad in enumerate(order):
-        shape_at[quad] = piece + 1
+    q_masks = [None] * 4
+    shape_at = ['?'] * 4
+    for si, qi, oi in assignment:
+        q_masks[qi] = all_oris[si][oi]
+        shape_at[qi] = si + 1
+    q_cells = [board[q*9:(q+1)*9] for q in range(4)]
 
     print(f"\n{'═'*50}")
     print(f"  Solution #{n}")
@@ -148,7 +192,6 @@ def print_solution(n: int, order: tuple, masks: tuple):
     print(f"  Placement: Q0→Shape{shape_at[0]}  Q1→Shape{shape_at[1]}"
           f"  Q2→Shape{shape_at[2]}  Q3→Shape{shape_at[3]}")
 
-    # 6×6 combined board
     print("\n  ┌─────────┬─────────┐")
     for r in range(3):
         row = '  │' + _visible_row(q_masks[0], q_cells[0], r) + \
@@ -161,7 +204,6 @@ def print_solution(n: int, order: tuple, masks: tuple):
         print(row)
     print("  └─────────┴─────────┘")
 
-    # Per-quadrant mask + revealed
     QUAD_NAME = ['Top-Left', 'Top-Right', 'Bot-Left', 'Bot-Right']
     print()
     for q in range(4):
@@ -173,26 +215,49 @@ def print_solution(n: int, order: tuple, masks: tuple):
             print(f"    {mask_str}  →  {visible_str}")
         print()
 
-    # Summary
-    visible = [SYM[board[i]] for i in range(36) if masks[i] == 1]
+    visible = []
+    for q in range(4):
+        for i in range(9):
+            if q_masks[q][i] == 1:
+                visible.append(SYM[board_q[q][i]])
     cnt = Counter(visible)
     print("  Visible:", "  ".join(f"{k}×{v}" for k, v in sorted(cnt.items())))
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 if __name__ == '__main__':
-    for label, allow_flip in [('Rotate only (v1 behaviour)', False),
-                               ('Rotate + flip  (v2)', True)]:
-        print(f"\n{'#'*50}")
-        print(f"# {label}")
-        print(f"{'#'*50}")
+    print(f"\n{'#'*50}")
+    print(f"# Rotate + flip (v2)")
+    print(f"{'#'*50}")
 
-        # Print orientation counts
-        counts = [len(orientations(b, allow_flip)) for b in BASE_MASKS]
-        print(f"Orientations per shape: {counts}")
+    counts = [len(orientations(b, True)) for b in BASE_MASKS]
+    print(f"Orientations per shape: {counts}")
 
-        sols = solve(allow_flip)
-        print(f"Unique solutions found: {len(sols)}")
+    sols = solve()
+    print(f"Unique solutions found: {len(sols)}")
 
-        for i, (order, masks) in enumerate(sols):
-            print_solution(i + 1, order, masks)
+    for i, sol in enumerate(sols):
+        print_solution(i + 1, sol)
+
+    # Custom target tests
+    print(f"\n{'#' * 50}")
+    print("# Custom target tests")
+    print(f"{'#' * 50}")
+    for tgt, expect in [
+        ({'E': 3, 'L': 1, 'Z': 1, 'G': 2, 'R': 1}, 13),
+        ({'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1}, 23),
+        ({'E': 3, 'G': 3, 'R': 1},                    5),
+        ({'E': 1, 'L': 1, 'Z': 2, 'G': 2, 'R': 2},   9),
+        ({'E': 2, 'L': 1, 'Z': 1, 'G': 1, 'R': 3},  20),
+        ({'E': 4, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},   7),
+        ({'E': 1, 'L': 2, 'Z': 2, 'G': 1, 'R': 2},  29),
+        ({'E': 2, 'L': 2, 'Z': 2, 'G': 2},           12),
+        ({'E': 1, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},  53),
+        ({'L': 3, 'G': 3, 'R': 2},                    3),
+        ({'E': 1, 'L': 1, 'Z': 3, 'G': 1, 'R': 2},  13),
+        ({'E': 8},                                     0),
+        ({'G': 5, 'R': 3},                             0),
+    ]:
+        s = solve(target=tgt)
+        ok = 'OK' if len(s) == expect else 'FAIL'
+        print(f"  {tgt} -> {len(s)} solutions (expect {expect}) [{ok}]")

@@ -188,6 +188,13 @@ def _build_tables(allow_flip: bool):
 _PQ_ITEMS_NO_FLIP,   _PQ_DICT_NO_FLIP   = _build_tables(allow_flip=False)
 _PQ_ITEMS_WITH_FLIP, _PQ_DICT_WITH_FLIP = _build_tables(allow_flip=True)
 
+# Bitmask → orient_idx lookup for each shape (with-flip orientations)
+_ALL_BMS = [orientations_bm(b, allow_flip=True) for b in BASE_MASKS]
+_BM_INDEX: dict[tuple[int, int], int] = {}
+for _s, _bms in enumerate(_ALL_BMS):
+    for _idx, _bm in enumerate(_bms):
+        _BM_INDEX[(_s, _bm)] = _idx
+
 
 # Pre-pack all 24 permutations as (order, items0, items1, items2, dict3).
 # Strictly target-independent: just references to the PQ tables.
@@ -207,16 +214,16 @@ _ALL_ORDERS_WITH_FLIP = [
 
 # ── Solver ────────────────────────────────────────────────────────────────────
 
-def solve(allow_flip: bool = True, target: int | dict | None = None) -> list:
-    """Return list of (order, (bm0, bm1, bm2, bm3)) that satisfy the target.
+def solve(target: dict[str, int] | None = None) -> list[dict]:
+    """Solve the Hide and Seek puzzle.
 
     Args:
-        allow_flip: include horizontal-flip orientations.
-        target: prime-product int, or dict like {'E':3,'L':1,...}, or None
-                for the default puzzle target.
+        target: desired animal counts, e.g. {'E': 3, 'L': 1, ...}.
+                Unspecified animals default to 0. None = default puzzle target.
 
-    Uses pre-extracted iteration lists and bitmask dedup key for speedup vs v3.
-    All 24 permutations are searched (no target-specific prefiltering).
+    Returns:
+        List of solution dicts each containing:
+          'assignment': [(shape_idx, quad_idx, orient_idx), ...] x4
     """
     if target is None:
         tgt = DEFAULT_TARGET
@@ -225,12 +232,14 @@ def solve(allow_flip: bool = True, target: int | dict | None = None) -> list:
     else:
         tgt = target
 
-    all_orders = _ALL_ORDERS_WITH_FLIP if allow_flip else _ALL_ORDERS_NO_FLIP
+    all_orders = _ALL_ORDERS_WITH_FLIP
 
     seen      = set()
     solutions = []
+    bm_idx    = _BM_INDEX
 
     for (order, items0, items1, items2, d3) in all_orders:
+        s0, s1, s2, s3 = order
         for p0, bms0 in items0:
             if tgt % p0:
                 continue
@@ -252,7 +261,12 @@ def solve(allow_flip: bool = True, target: int | dict | None = None) -> list:
                                     key = b0 | (b1 << 9) | (b2 << 18) | (b3 << 27)
                                     if key not in seen:
                                         seen.add(key)
-                                        solutions.append((order, (b0, b1, b2, b3)))
+                                        solutions.append({'assignment': [
+                                            (s0, 0, bm_idx[(s0, b0)]),
+                                            (s1, 1, bm_idx[(s1, b1)]),
+                                            (s2, 2, bm_idx[(s2, b2)]),
+                                            (s3, 3, bm_idx[(s3, b3)]),
+                                        ]})
     return solutions
 
 
@@ -272,14 +286,14 @@ def _visible_row(bm: int, cells9: list, row: int) -> str:
             parts.append('███')
     return ''.join(parts)
 
-def print_solution(n: int, order: tuple, masks: tuple):
-    bm0, bm1, bm2, bm3 = masks
-    bms = [bm0, bm1, bm2, bm3]
-    q_cells = [board_q[q] for q in range(4)]
-
+def print_solution(n: int, sol: dict):
+    assignment = sol['assignment']
+    bms = [0] * 4
     shape_at = ['?'] * 4
-    for piece, quad in enumerate(order):
-        shape_at[quad] = piece + 1
+    for si, qi, oi in assignment:
+        bms[qi] = _ALL_BMS[si][oi]
+        shape_at[qi] = si + 1
+    q_cells = [board_q[q] for q in range(4)]
 
     print(f"\n{'═' * 50}")
     print(f"  Solution #{n}")
@@ -323,30 +337,39 @@ def print_solution(n: int, order: tuple, masks: tuple):
 if __name__ == '__main__':
     import time
 
-    for label, allow_flip in [('Rotate only', False),
-                               ('Rotate + flip', True)]:
-        print(f"\n{'#' * 50}")
-        print(f"# {label}")
-        print(f"{'#' * 50}")
+    print(f"\n{'#' * 50}")
+    print(f"# Rotate + flip")
+    print(f"{'#' * 50}")
 
-        counts = [len(orientations_bm(b, allow_flip)) for b in BASE_MASKS]
-        print(f"Orientations per shape: {counts}")
+    counts = [len(orientations_bm(b, True)) for b in BASE_MASKS]
+    print(f"Orientations per shape: {counts}")
 
-        t0 = time.perf_counter()
-        sols = solve(allow_flip)
-        elapsed = (time.perf_counter() - t0) * 1000
-        print(f"Unique solutions found: {len(sols)}  ({elapsed:.4f} ms)")
+    t0 = time.perf_counter()
+    sols = solve()
+    elapsed = (time.perf_counter() - t0) * 1000
+    print(f"Unique solutions found: {len(sols)}  ({elapsed:.4f} ms)")
 
-        for i, (order, masks) in enumerate(sols):
-            print_solution(i + 1, order, masks)
+    for i, sol in enumerate(sols):
+        print_solution(i + 1, sol)
 
     # Custom target tests
     print(f"\n{'#' * 50}")
     print("# Custom target tests")
     print(f"{'#' * 50}")
     for tgt, expect in [
+        ({'E': 3, 'L': 1, 'Z': 1, 'G': 2, 'R': 1}, 13),
         ({'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1}, 23),
-        ({'E': 3, 'G': 3, 'R': 1}, 5),
+        ({'E': 3, 'G': 3, 'R': 1},                    5),
+        ({'E': 1, 'L': 1, 'Z': 2, 'G': 2, 'R': 2},   9),
+        ({'E': 2, 'L': 1, 'Z': 1, 'G': 1, 'R': 3},  20),
+        ({'E': 4, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},   7),
+        ({'E': 1, 'L': 2, 'Z': 2, 'G': 1, 'R': 2},  29),
+        ({'E': 2, 'L': 2, 'Z': 2, 'G': 2},           12),
+        ({'E': 1, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},  53),
+        ({'L': 3, 'G': 3, 'R': 2},                    3),
+        ({'E': 1, 'L': 1, 'Z': 3, 'G': 1, 'R': 2},  13),
+        ({'E': 8},                                     0),
+        ({'G': 5, 'R': 3},                             0),
     ]:
         s = solve(target=tgt)
         ok = 'OK' if len(s) == expect else 'FAIL'

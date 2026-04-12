@@ -152,20 +152,27 @@ def _build_pq_table(allow_flip: bool) -> dict:
 _PQ_TABLE_NO_FLIP  = _build_pq_table(allow_flip=False)
 _PQ_TABLE_WITH_FLIP = _build_pq_table(allow_flip=True)
 
+# Orientation index lookup: (shape_idx, orient_tuple) → orient_idx within the
+# with-flip list.  Used to convert internal orient tuples to main.py-compatible
+# assignment format.
+_ALL_ORIS = [orientations(b, allow_flip=True) for b in BASE_MASKS]
+_ORI_INDEX: dict[tuple[int, tuple], int] = {}
+for _s, _oris in enumerate(_ALL_ORIS):
+    for _idx, _o in enumerate(_oris):
+        _ORI_INDEX[(_s, tuple(_o))] = _idx
+
 # ── Solver (v3: pruned per-quadrant with module-level lookup table) ───────────
 
-def solve(allow_flip: bool = True, target: int | dict | None = None) -> list[tuple]:
-    """Return list of (order, masks-tuple) that satisfy target.
+def solve(target: dict[str, int] | None = None) -> list[dict]:
+    """Solve the Hide and Seek puzzle.
 
     Args:
-        allow_flip: include horizontal-flip orientations.
-        target: prime-product int, or dict like {'E':3,'L':1,...}, or None
-                for the default puzzle target.
+        target: desired animal counts, e.g. {'E': 3, 'L': 1, ...}.
+                Unspecified animals default to 0. None = default puzzle target.
 
-    Roughly 200× faster than v2 due to:
-      1. Per-(shape,quadrant) product→orientations tables built once at import.
-      2. Divisibility pruning: only ~108/356/775 iterations at Q0/Q1/Q2 levels.
-      3. Q3 resolved via O(1) dict lookup; only 5 hits across all 24 orders.
+    Returns:
+        List of solution dicts each containing:
+          'assignment': [(shape_idx, quad_idx, orient_idx), ...] x4
     """
     if target is None:
         tgt = DEFAULT_TARGET
@@ -174,10 +181,11 @@ def solve(allow_flip: bool = True, target: int | dict | None = None) -> list[tup
     else:
         tgt = target
 
-    pq_table = _PQ_TABLE_WITH_FLIP if allow_flip else _PQ_TABLE_NO_FLIP
+    pq_table = _PQ_TABLE_WITH_FLIP
 
     seen: set[tuple] = set()
-    solutions: list[tuple] = []
+    solutions: list[dict] = []
+    ori_idx = _ORI_INDEX
 
     for order in permutations(range(4)):
         s0, s1, s2, s3 = order
@@ -207,7 +215,12 @@ def solve(allow_flip: bool = True, target: int | dict | None = None) -> list[tup
                                     masks = o0 + o1 + o2 + o3
                                     if masks not in seen:
                                         seen.add(masks)
-                                        solutions.append((order, masks))
+                                        solutions.append({'assignment': [
+                                            (s0, 0, ori_idx[(s0, o0)]),
+                                            (s1, 1, ori_idx[(s1, o1)]),
+                                            (s2, 2, ori_idx[(s2, o2)]),
+                                            (s3, 3, ori_idx[(s3, o3)]),
+                                        ]})
     return solutions
 
 # ── Pretty-print (unchanged from v2) ─────────────────────────────────────────
@@ -225,13 +238,17 @@ def _visible_row(mask9, cells9, row):
             parts.append('███')
     return ''.join(parts)
 
-def print_solution(n: int, order: tuple, masks: tuple):
-    q_masks = [list(masks[q * 9:(q + 1) * 9]) for q in range(4)]
-    q_cells = [board[q * 9:(q + 1) * 9]       for q in range(4)]
+def print_solution(n: int, sol: dict):
+    assignment = sol['assignment']
+    all_oris = _ALL_ORIS
 
+    # Reconstruct per-quadrant masks from assignment
+    q_masks = [None] * 4
     shape_at = ['?'] * 4
-    for piece, quad in enumerate(order):
-        shape_at[quad] = piece + 1
+    for si, qi, oi in assignment:
+        q_masks[qi] = all_oris[si][oi]
+        shape_at[qi] = si + 1
+    q_cells = [board[q * 9:(q + 1) * 9] for q in range(4)]
 
     print(f"\n{'═' * 50}")
     print(f"  Solution #{n}")
@@ -262,7 +279,11 @@ def print_solution(n: int, order: tuple, masks: tuple):
             print(f"    {mask_str}  →  {visible_str}")
         print()
 
-    visible = [SYM[board[i]] for i in range(36) if masks[i] == 1]
+    visible = []
+    for q in range(4):
+        for i in range(9):
+            if q_masks[q][i] == 1:
+                visible.append(SYM[board_q[q][i]])
     cnt = Counter(visible)
     print("  Visible:", "  ".join(f"{k}×{v}" for k, v in sorted(cnt.items())))
 
@@ -271,30 +292,39 @@ def print_solution(n: int, order: tuple, masks: tuple):
 if __name__ == '__main__':
     import time
 
-    for label, allow_flip in [('Rotate only', False),
-                               ('Rotate + flip', True)]:
-        print(f"\n{'#' * 50}")
-        print(f"# {label}")
-        print(f"{'#' * 50}")
+    print(f"\n{'#' * 50}")
+    print(f"# Rotate + flip")
+    print(f"{'#' * 50}")
 
-        counts = [len(orientations(b, allow_flip)) for b in BASE_MASKS]
-        print(f"Orientations per shape: {counts}")
+    counts = [len(orientations(b, True)) for b in BASE_MASKS]
+    print(f"Orientations per shape: {counts}")
 
-        t0 = time.perf_counter()
-        sols = solve(allow_flip)
-        elapsed = (time.perf_counter() - t0) * 1000
-        print(f"Unique solutions found: {len(sols)}  ({elapsed:.2f} ms)")
+    t0 = time.perf_counter()
+    sols = solve()
+    elapsed = (time.perf_counter() - t0) * 1000
+    print(f"Unique solutions found: {len(sols)}  ({elapsed:.2f} ms)")
 
-        for i, (order, masks) in enumerate(sols):
-            print_solution(i + 1, order, masks)
+    for i, sol in enumerate(sols):
+        print_solution(i + 1, sol)
 
     # Custom target tests
     print(f"\n{'#' * 50}")
     print("# Custom target tests")
     print(f"{'#' * 50}")
     for tgt, expect in [
+        ({'E': 3, 'L': 1, 'Z': 1, 'G': 2, 'R': 1}, 13),
         ({'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1}, 23),
-        ({'E': 3, 'G': 3, 'R': 1}, 5),
+        ({'E': 3, 'G': 3, 'R': 1},                    5),
+        ({'E': 1, 'L': 1, 'Z': 2, 'G': 2, 'R': 2},   9),
+        ({'E': 2, 'L': 1, 'Z': 1, 'G': 1, 'R': 3},  20),
+        ({'E': 4, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},   7),
+        ({'E': 1, 'L': 2, 'Z': 2, 'G': 1, 'R': 2},  29),
+        ({'E': 2, 'L': 2, 'Z': 2, 'G': 2},           12),
+        ({'E': 1, 'L': 1, 'Z': 1, 'G': 1, 'R': 1},  53),
+        ({'L': 3, 'G': 3, 'R': 2},                    3),
+        ({'E': 1, 'L': 1, 'Z': 3, 'G': 1, 'R': 2},  13),
+        ({'E': 8},                                     0),
+        ({'G': 5, 'R': 3},                             0),
     ]:
         s = solve(target=tgt)
         ok = 'OK' if len(s) == expect else 'FAIL'
