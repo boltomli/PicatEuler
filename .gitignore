@@ -1,1 +1,22 @@
 .vscode/
+
+# uv
+.venv/
+.python-version
+uv.lock
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+*.pyd
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.so
