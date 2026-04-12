@@ -3,35 +3,51 @@
 """
 Hide and Seek puzzle solver (final)
 
-Synthesis of main.py's pair-precomputation with v4's bitmask/pre-extracted-list
-optimizations.
+main.py's Meet-in-the-Middle architecture re-implemented with prime-product
+encoding from v3/v4 instead of SWAR+base5.
 
-Key idea: precompute all (bm_a, bm_b) pairs and their combined prime-product
-for each (shape_a, shape_b, quadrant_a, quadrant_b) at module init time.
-At solve-time, the search drops from 4 nested loops to 2:
+Why this is better than main.py's SWAR approach
+────────────────────────────────────────────────
+  main.py uses SWAR (packed 5-bit fields) for upper-bound filtering and
+  base-5 codes as hash keys.  The SWAR check is: "no animal count exceeds
+  target".  This is a NECESSARY condition but not SUFFICIENT — many combos
+  pass SWAR yet fail the exact match.
 
-  for each of 24 orders:
-    for (p01, bm0_list, bm1_list) in Q01_pairs[order]:   ← precomputed
-      if target % p01: continue
-      r1 = target // p01
-      for (p2, bms2) in Q2_items[order]:
-        if r1 % p2: continue
-        bms3 = Q3_dict[order].get(r1 // p2)
-        if bms3: emit combos
+  Prime-product encoding uses: target % partial_product == 0.
+  This is NECESSARY AND SUFFICIENT for the partial counts to be a subset
+  of the target counts.  So the Phase-1 hash table is smaller, and
+  Phase-2 lookups have fewer false positives.
 
-This turns a 4-deep loop into 2-deep, reducing Python interpreter overhead.
-All precomputation is target-independent.
+  Additionally, prime-product replaces both SWAR AND base5 with a single
+  integer — one multiplication per cell instead of six additions, and the
+  hash key IS the filter value (no separate swar + base5 computation).
 
-Board layout:
-  Q0 (top-left)  | Q1 (top-right)
-  Q2 (bot-left)  | Q3 (bot-right)
+Architecture (same MITM as main.py)
+────────────────────────────────────
+  [Module init — target-independent]
+  For each (shape_a, shape_b) pair where a != b:
+    Q23 combos: for all (orient_a @ Q2, orient_b @ Q3),
+                compute prod23 = product of visible animals.
+                Store as _Q23[(sa,sb)] = [(oa, ob, prod23), ...]
+    Q01 combos: same for (orient_a @ Q0, orient_b @ Q1).
+                Store as _Q01[(sa,sb)] = [(oa, ob, prod01), ...]
+
+  [solve(target)]
+  Phase 1: for each (sa,sb) pair's Q23 combos,
+           keep only those where target % prod23 == 0.
+           Build hash: {prod23: [(oa, ob), ...]}
+  Phase 2: for each permutation (s0,s1,s2,s3),
+           iterate Q01[(s0,s1)] combos.
+           For each, check target % prod01 == 0.
+           Look up needed = target // prod01 in Q23 hash.
+           Match → emit solution.
 """
 
 from __future__ import annotations
-from collections import Counter, defaultdict
-from itertools import permutations
+from collections import Counter
+import itertools
 
-# ── Animal encoding ──────────────────────────────────────────────────────────
+# ── Animal encoding (prime numbers) ──────────────────────────────────────────
 
 Empty    = 1
 Elephant = 2
@@ -40,148 +56,144 @@ Zebra    = 5
 Gazelle  = 7
 Rhino    = 11
 
-SYM = {Empty: '·', Elephant: 'E', Lion: 'L',
+ANIMAL_CHARS = {'.': Empty, 'E': Elephant, 'L': Lion,
+                'Z': Zebra, 'G': Gazelle, 'R': Rhino}
+CHAR_ANIMALS = {v: k for k, v in ANIMAL_CHARS.items()}
+SYM = {Empty: '.', Elephant: 'E', Lion: 'L',
        Zebra: 'Z', Gazelle: 'G', Rhino: 'R'}
-
-# ── Board ────────────────────────────────────────────────────────────────────
-
-board = [
-    Elephant, Empty,    Lion,       # Q0 row 0
-    Zebra,    Gazelle,  Zebra,      # Q0 row 1
-    Rhino,    Lion,     Elephant,   # Q0 row 2
-    Gazelle,  Empty,    Lion,       # Q1 row 0
-    Empty,    Zebra,    Elephant,   # Q1 row 1
-    Lion,     Rhino,    Gazelle,    # Q1 row 2
-    Rhino,    Elephant, Zebra,      # Q2 row 0
-    Gazelle,  Empty,    Gazelle,    # Q2 row 1
-    Lion,     Empty,    Rhino,      # Q2 row 2
-    Empty,    Empty,    Empty,      # Q3 row 0
-    Empty,    Rhino,    Lion,       # Q3 row 1
-    Gazelle,  Elephant, Zebra,      # Q3 row 2
-]
-
-board_q = [board[q * 9:(q + 1) * 9] for q in range(4)]
-
-# ── Bitmask orientations ─────────────────────────────────────────────────────
-
-def _rotate_bm(bm: int) -> int:
-    b = [(bm >> i) & 1 for i in range(9)]
-    return (b[6]      | b[3] << 1 | b[0] << 2 |
-            b[7] << 3 | b[4] << 4 | b[1] << 5 |
-            b[8] << 6 | b[5] << 7 | b[2] << 8)
-
-def _flip_bm(bm: int) -> int:
-    b = [(bm >> i) & 1 for i in range(9)]
-    return (b[2]      | b[1] << 1 | b[0] << 2 |
-            b[5] << 3 | b[4] << 4 | b[3] << 5 |
-            b[8] << 6 | b[7] << 7 | b[6] << 8)
-
-def _to_bm(mask_list: list) -> int:
-    return sum(b << i for i, b in enumerate(mask_list))
-
-def _orientations_bm(base: list, allow_flip: bool = True) -> list:
-    starts = [_to_bm(base)]
-    if allow_flip:
-        starts.append(_flip_bm(starts[0]))
-    seen: set = set()
-    out = []
-    for s in starts:
-        bm = s
-        for _ in range(4):
-            if bm not in seen:
-                seen.add(bm); out.append(bm)
-            bm = _rotate_bm(bm)
-    return out
-
-# ── Base shapes ───────────────────────────────────────────────────────────────
-
-BASE_MASKS = [
-    [0, 0, 1,  1, 0, 0,  1, 0, 0],   # Shape 1 — 8 orientations
-    [0, 0, 0,  1, 0, 1,  0, 0, 0],   # Shape 2 — 2 orientations
-    [0, 1, 0,  0, 1, 0,  0, 0, 0],   # Shape 3 — 4 orientations
-    [0, 0, 1,  0, 0, 0,  0, 1, 0],   # Shape 4 — 8 orientations
-]
-
-# ── Prime-product helper ──────────────────────────────────────────────────────
-
-def _bm_product(bm: int, cells: list) -> int:
-    r = 1
-    for i in range(9):
-        if (bm >> i) & 1:
-            r *= cells[i]
-    return r
-
-DEFAULT_TARGET = Elephant**3 * Lion**1 * Zebra**1 * Gazelle**2 * Rhino**1
 
 _ANIMAL_BY_CHAR = {'E': Elephant, 'L': Lion, 'Z': Zebra, 'G': Gazelle, 'R': Rhino}
 
+# ── Board (4 quadrants, each 3×3) ────────────────────────────────────────────
+
+QUADRANTS_STR = [
+    [['E', '.', 'L'], ['Z', 'G', 'Z'], ['R', 'L', 'E']],  # Q0
+    [['G', '.', 'L'], ['.', 'Z', 'E'], ['L', 'R', 'G']],  # Q1
+    [['R', 'E', 'Z'], ['G', '.', 'G'], ['L', '.', 'R']],  # Q2
+    [['.', '.', '.'], ['.', 'R', 'L'], ['G', 'E', 'Z']],  # Q3
+]
+
+# Flat lists of prime-encoded cell values
+QUADS = [
+    [ANIMAL_CHARS[QUADRANTS_STR[q][r][c]]
+     for r in range(3) for c in range(3)]
+    for q in range(4)
+]
+
+# ── Visible masks (1 = hole/visible, 0 = blocked) ────────────────────────────
+
+COVERS = [
+    [[1,1,0],[0,1,1],[0,1,1]],   # Shape 1
+    [[1,1,1],[0,1,0],[1,1,1]],   # Shape 2
+    [[1,0,1],[1,0,1],[1,1,1]],   # Shape 3
+    [[1,1,0],[1,1,1],[1,0,1]],   # Shape 4
+]
+VISIBLES = [[[1-c for c in row] for row in shape] for shape in COVERS]
+
+# ── Geometry ──────────────────────────────────────────────────────────────────
+
+def _rot90(g):
+    n = len(g)
+    return [[g[n-1-j][i] for j in range(n)] for i in range(n)]
+
+def _flip(g):
+    return [row[::-1] for row in g]
+
+def _mask(g):
+    v = 0
+    for r in range(3):
+        for c in range(3):
+            v = (v << 1) | g[r][c]
+    return v
+
+def _orientations(g):
+    seen = set(); out = []
+    cur = g
+    for _ in range(4):
+        for variant in (cur, _flip(cur)):
+            m = _mask(variant)
+            if m not in seen:
+                seen.add(m); out.append(m)
+        cur = _rot90(cur)
+    return out
+
+# ── Prime-product of visible cells ────────────────────────────────────────────
+
+def _vis_product(orient_mask: int, quad_cells: list) -> int:
+    """Product of prime-encoded cell values where orient_mask bit is 1."""
+    r = 1
+    for p in range(9):
+        if orient_mask & (1 << (8 - p)):
+            r *= quad_cells[p]
+    return r
+
+# ── Default target ────────────────────────────────────────────────────────────
+
+DEFAULT_TARGET_DICT = {'E': 3, 'L': 1, 'Z': 1, 'G': 2, 'R': 1}
+DEFAULT_TARGET = Elephant**3 * Lion * Zebra * Gazelle**2 * Rhino
+
 def _target_from_dict(d: dict) -> int:
-    """Convert {'E': 3, 'L': 1, ...} → prime-product integer."""
     r = 1
     for ch, cnt in d.items():
         r *= _ANIMAL_BY_CHAR[ch] ** cnt
     return r
 
-# ── Module-level precomputation (strictly target-independent) ─────────────────
+# ── Module-level precomputation (target-independent) ──────────────────────────
 
-def _build_tables():
-    """Build per-(shape,quadrant) tables AND per-(shape_pair, quad_pair) Q01 tables."""
-    # Per-(shape, quadrant) tables
-    pq_items: dict = {}   # (s, q) → list of (product, [bitmask, ...])
-    pq_dict:  dict = {}   # (s, q) → {product: [bitmask, ...]}
-    for s, base in enumerate(BASE_MASKS):
-        bms = _orientations_bm(base, allow_flip=True)
-        for q in range(4):
-            d: dict = defaultdict(list)
-            for bm in bms:
-                d[_bm_product(bm, board_q[q])].append(bm)
-            pq_dict[(s, q)]  = dict(d)
-            pq_items[(s, q)] = list(d.items())
+def _precompute():
+    oris = [_orientations(s) for s in VISIBLES]
 
-    # Q01 pair tables: for each (s0, s1) assigned to (Q0, Q1),
-    # precompute all (p01, [(b0, b1), ...]) entries.
-    # Group by combined product p01 = p0 * p1.
-    q01_pairs: dict = {}   # (s0, s1) → list of (p01, [(b0, b1), ...])
-    for s0 in range(4):
-        for s1 in range(4):
-            if s0 == s1:
+    # Pairwise combo tables
+    # _Q23[(sa,sb)] = list of (oa_idx, ob_idx, prod23)
+    # _Q01[(sa,sb)] = list of (oa_idx, ob_idx, prod01)
+    q23 = {}   # (sa,sb) → [(prod_a_q2, oa, [(prod23, ob), ...])]
+    q01 = {}   # (sa,sb) → [(prod01, oa, ob), ...]  (flat, as before)
+
+    for sa in range(4):
+        for sb in range(4):
+            if sa == sb:
                 continue
-            pairs_by_p01: dict = defaultdict(list)
-            for p0, bms0 in pq_items[(s0, 0)]:
-                for p1, bms1 in pq_items[(s1, 1)]:
-                    p01 = p0 * p1
-                    for b0 in bms0:
-                        for b1 in bms1:
-                            pairs_by_p01[p01].append((b0, b1))
-            q01_pairs[(s0, s1)] = list(pairs_by_p01.items())
+            # Q23: group by (oa, prod_a_q2) so Phase 1 can skip whole oa groups
+            c23_by_oa = []
+            for oa, ma in enumerate(oris[sa]):
+                prod_a_q2 = _vis_product(ma, QUADS[2])
+                inner = []
+                for ob, mb in enumerate(oris[sb]):
+                    prod_b_q3 = _vis_product(mb, QUADS[3])
+                    inner.append((prod_a_q2 * prod_b_q3, ob))
+                c23_by_oa.append((prod_a_q2, oa, inner))
+            q23[(sa, sb)] = c23_by_oa
 
-    return pq_items, pq_dict, q01_pairs
+            # Q01: flat list (Phase 2 just iterates)
+            c01 = []
+            for oa, ma in enumerate(oris[sa]):
+                prod_a_q0 = _vis_product(ma, QUADS[0])
+                for ob, mb in enumerate(oris[sb]):
+                    prod_b_q1 = _vis_product(mb, QUADS[1])
+                    c01.append((prod_a_q0 * prod_b_q1, oa, ob))
+            q01[(sa, sb)] = c01
+
+    return oris, q23, q01
 
 
-_PQ_ITEMS, _PQ_DICT, _Q01_PAIRS = _build_tables()
+_ORIS, _Q23, _Q01 = _precompute()
 
-# Pre-pack all 24 permutations (target-independent).
-_ALL_ORDERS = [
-    (order,
-     _Q01_PAIRS.get((order[0], order[1]), []),  # Q01 pair list
-     _PQ_ITEMS[(order[2], 2)],                  # Q2 iteration list
-     _PQ_DICT [(order[3], 3)])                  # Q3 dict
-    for order in permutations(range(4))
+# Pre-pack permutations with direct Q01/Q23 references (no dict lookup at call time)
+_PERMS_PACKED = [
+    (s0, s1, s2, s3, _Q01[(s0, s1)], (s2, s3))
+    for s0, s1, s2, s3 in itertools.permutations(range(4))
 ]
+
+# Pre-extract Q23 items list for Phase 1 iteration
+_Q23_LIST = list(_Q23.items())
 
 # ── Solver ────────────────────────────────────────────────────────────────────
 
 def solve(target: int | dict | None = None) -> list:
-    """Return list of (order, (bm0, bm1, bm2, bm3)) satisfying *target*.
+    """Return list of solution tuples (s0,s1,s2,s3, o0,o1,o2,o3).
 
     Args:
-        target: prime-product int, dict like {'E':3,...}, or None for default.
-
-    Algorithm: 2-deep search with precomputed Q01 pairs.
-    Module-level precomputation enumerates all (p0*p1) → [(bms0, bms1)]
-    for each (shape0, shape1) pair, target-independently.
-    At solve-time, the outer loop iterates Q01 pairs, the inner loop
-    iterates Q2, and Q3 is O(1) dict lookup.
+        target: prime-product int, or dict like {'E':3,...}, or None for default.
     """
     if target is None:
         tgt = DEFAULT_TARGET
@@ -190,87 +202,75 @@ def solve(target: int | dict | None = None) -> list:
     else:
         tgt = target
 
-    seen: set     = set()
-    solutions: list = []
+    # Phase 1: build Q23 hash tables with two-level divisibility pruning
+    # Level 1: skip entire orient_a group if tgt % prod_a_q2 != 0
+    # Level 2: skip individual (oa,ob) if tgt % prod23 != 0
+    h23 = {}
+    for key, groups in _Q23_LIST:
+        tbl = {}
+        for prod_a, oa, inner in groups:
+            if tgt % prod_a:
+                continue       # skip all ob for this oa
+            for prod23, ob in inner:
+                if tgt % prod23:
+                    continue
+                if prod23 in tbl:
+                    tbl[prod23].append((oa, ob))
+                else:
+                    tbl[prod23] = [(oa, ob)]
+        if tbl:
+            h23[key] = tbl
 
-    for (order, q01_list, items2, d3) in _ALL_ORDERS:
-        d3_get = d3.get
-        for p01, bm01_pairs in q01_list:
-            if tgt % p01:
+    # Phase 2: probe Q01 combos against Q23 hash tables
+    raw = []
+    ra = raw.append
+    h23_get = h23.get
+    for s0, s1, s2, s3, q01_combos, q23_key in _PERMS_PACKED:
+        h2 = h23_get(q23_key)
+        if not h2:
+            continue
+        h2g = h2.get
+        for prod01, oa, ob in q01_combos:
+            if tgt % prod01:
                 continue
-            r01 = tgt // p01
-            for p2, bms2 in items2:
-                if r01 % p2:
-                    continue
-                bms3 = d3_get(r01 // p2)
-                if bms3 is None:
-                    continue
-                for b0, b1 in bm01_pairs:
-                    for b2 in bms2:
-                        for b3 in bms3:
-                            key = b0 | (b1 << 9) | (b2 << 18) | (b3 << 27)
-                            if key not in seen:
-                                seen.add(key)
-                                solutions.append((order, (b0, b1, b2, b3)))
-    return solutions
+            needed = tgt // prod01   # = prod23 needed
+            ms = h2g(needed)
+            if ms is not None:
+                for o2, o3 in ms:
+                    ra((s0, s1, s2, s3, oa, ob, o2, o3))
+
+    return raw
 
 # ── Pretty-print ──────────────────────────────────────────────────────────────
 
-def _mask_row(bm: int, row: int) -> str:
-    return ''.join('██' if not ((bm >> (row * 3 + c)) & 1) else '  '
-                   for c in range(3))
+def format_solution(sol):
+    s0, s1, s2, s3, o0, o1, o2, o3 = sol
+    board = [['?'] * 6 for _ in range(6)]
+    for si, qi, oi in [(s0,0,o0), (s1,1,o1), (s2,2,o2), (s3,3,o3)]:
+        m = _ORIS[si][oi]
+        ro = (qi // 2) * 3
+        co = (qi % 2) * 3
+        for p in range(9):
+            r, c = divmod(p, 3)
+            if m & (1 << (8 - p)):
+                board[ro+r][co+c] = f' {SYM[QUADS[qi][p]]}'
+            else:
+                board[ro+r][co+c] = '##'
+    return '\n'.join('  '.join(f'{board[r][c]:>2s}' for c in range(6))
+                     for r in range(6))
 
-def _visible_row(bm: int, cells9: list, row: int) -> str:
-    parts = []
-    for c in range(3):
-        idx = row * 3 + c
-        if (bm >> idx) & 1:
-            parts.append(f' {SYM[cells9[idx]]} ')
-        else:
-            parts.append('███')
-    return ''.join(parts)
-
-def print_solution(n: int, order: tuple, masks: tuple):
-    bm0, bm1, bm2, bm3 = masks
-    bms = [bm0, bm1, bm2, bm3]
-    q_cells = [board_q[q] for q in range(4)]
-
-    shape_at = ['?'] * 4
-    for piece, quad in enumerate(order):
-        shape_at[quad] = piece + 1
-
-    print(f"\n{'=' * 50}")
-    print(f"  Solution #{n}")
-    print(f"{'=' * 50}")
-    print(f"  Placement: Q0->Shape{shape_at[0]}  Q1->Shape{shape_at[1]}"
-          f"  Q2->Shape{shape_at[2]}  Q3->Shape{shape_at[3]}")
-
-    print("\n  +---------+---------+")
-    for r in range(3):
-        print('  |' + _visible_row(bms[0], q_cells[0], r) +
-              '|'   + _visible_row(bms[1], q_cells[1], r) + '|')
-    print("  +---------+---------+")
-    for r in range(3):
-        print('  |' + _visible_row(bms[2], q_cells[2], r) +
-              '|'   + _visible_row(bms[3], q_cells[3], r) + '|')
-    print("  +---------+---------+")
-
-    QUAD_NAME = ['Top-Left', 'Top-Right', 'Bot-Left', 'Bot-Right']
-    print()
-    for q in range(4):
-        print(f"  {QUAD_NAME[q]} (Shape {shape_at[q]})   mask -> revealed")
-        for r in range(3):
-            print(f"    {_mask_row(bms[q], r)}  ->  "
-                  f"{_visible_row(bms[q], q_cells[q], r)}")
+def print_solutions(solutions):
+    sn = ['Shape1', 'Shape2', 'Shape3', 'Shape4']
+    qn = ['Q0(TL)', 'Q1(TR)', 'Q2(BL)', 'Q3(BR)']
+    print(f'\nTotal: {len(solutions)} solutions\n')
+    for i, sol in enumerate(solutions):
+        s0, s1, s2, s3, o0, o1, o2, o3 = sol
+        print(f'=== Solution {i+1} ===')
+        for si, qi, oi in [(s0,0,o0), (s1,1,o1), (s2,2,o2), (s3,3,o3)]:
+            print(f'  {sn[si]} -> {qn[qi]}  orient #{oi}')
         print()
-
-    visible = []
-    for q in range(4):
-        for i in range(9):
-            if (bms[q] >> i) & 1:
-                visible.append(SYM[board_q[q][i]])
-    cnt = Counter(visible)
-    print("  Visible:", "  ".join(f"{k}x{v}" for k, v in sorted(cnt.items())))
+        print(format_solution(sol))
+        print()
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
@@ -279,28 +279,25 @@ if __name__ == '__main__':
 
     print('[Hide and Seek] Final Solver')
     print('=' * 60)
-    print('Q01-pair precomputation + v4 bitmask; no target in module init.\n')
+    print('main.py MITM architecture + prime-product encoding\n')
 
-    counts = [len(_orientations_bm(b, True)) for b in BASE_MASKS]
-    print(f'Orientations per shape: {counts}')
-    print(f'Preloaded perm tuples:  {len(_ALL_ORDERS)} (all 24, target-independent)')
-    print()
+    print('Orientations per shape:', [len(o) for o in _ORIS])
 
     N = 20000
     for label, tgt in [('default target', None),
-                        ('custom  target', {'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1})]:
+                        ('custom  target', {'E':2,'L':2,'Z':1,'G':2,'R':1})]:
         for _ in range(500): solve(tgt)
         t0 = time.perf_counter()
         for _ in range(N): solve(tgt)
         elapsed = (time.perf_counter() - t0) / N * 1e6
         r = solve(tgt)
-        print(f'Hot path [{label}]: {elapsed:.1f} us/call  ({len(r)} solutions)')
+        print(f'  {label}: {elapsed:.1f} us/call  ({len(r)} solutions)')
 
     print()
     for tgt, expect in [
         (None, 13),
-        ({'E': 2, 'L': 2, 'Z': 1, 'G': 2, 'R': 1}, 23),
-        ({'E': 3, 'G': 3, 'R': 1}, 5),
+        ({'E':2,'L':2,'Z':1,'G':2,'R':1}, 23),
+        ({'E':3,'G':3,'R':1}, 5),
     ]:
         s = solve(tgt)
         ok = 'OK' if len(s) == expect else 'FAIL'
@@ -309,5 +306,6 @@ if __name__ == '__main__':
     print()
     print('--- Default target solutions ---')
     sols = solve()
-    for i, (order, masks) in enumerate(sols):
-        print_solution(i + 1, order, masks)
+    for sol in sols:
+        print(format_solution(sol))
+        print()

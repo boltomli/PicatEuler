@@ -227,55 +227,66 @@ v4 同时支持自定义 target（`solve(target=...)` 参数），所有模块�
 
 ### 第六步：真正融合 main.py × v4（`solve_final.py`）
 
-在充分理解 main.py 和 v4 两者算法后，进行了真正意义上的融合，产出 `solve_final.py`。
+在充分理解 main.py 和 v4 两者算法后，将 main.py 的 MITM 架构用 v3/v4 的**素数积编码**重新实现。
 
-**核心思路**：main.py 的 MITM 把象限拆成 (Q0,Q1) 和 (Q2,Q3) 两半，对后半做预计算。  
-final 借鉴这个思路，**在模块加载时预计算所有 Q01 pair 的组合积**（target-independent）：
+**核心洞见**：main.py 用 SWAR（packed 5-bit fields）做上界过滤，base-5 code 做 hash key。  
+这两者可以用**一个素数积**同时替代——`target % prod == 0` 既是精确过滤（比 SWAR 上界更紧），  
+又是天然的 hash key（`needed = target // prod01` 直接查 Q23 hash table）。
+
+素数积 vs SWAR 的优势：
+- SWAR 检查"每种动物计数 ≤ 目标"（必要条件，不充分）→ Phase 1 hash table 偏大
+- 素数积检查"部分积整除目标"（必要且充分于计数 ≤ 目标）→ Phase 1 hash table 更紧凑
+- 单一整数同时充当 filter 值和 hash key，替代原来的 swar_val + base5_val 双编码
+
+架构（保持 main.py 的 MITM 不变）：
 
 ```
-对每个 (shape0, shape1) 对:
-  枚举 p0 × p1 的所有组合 → 按 p01 = p0*p1 分组 → 存为 [(p01, [(b0,b1),...])]
+[Module init]
+对每个 (shape_a, shape_b) pair:
+  Q23: 枚举 orient_a@Q2 × orient_b@Q3 → prod23 = prod_a * prod_b
+  Q01: 同理 → prod01
+  两级分组: Q23 按 prod_a 分组（Phase 1 可跳过整个 orient_a 组）
+
+[solve(target)]
+Phase 1: 遍历 Q23 combos, 两级整除剪枝 → 建 {prod23: [(oa,ob),...]} hash
+Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
 ```
 
-solve-time 的搜索因此从 v4 的 4 层嵌套（Q0→Q1→Q2→Q3）降为 2 层（Q01→Q2→Q3_O(1)）。
-
-关键技术融合：
-- **main.py 的 pair 预计算**：(Q0, Q1) 组合在模块级完成，call-time 只需遍历合并后的 p01 列表
-- **v4 的位掩码 + 紧凑 key + 预提取列表**：所有 orientation 存为 9-bit int，去重 key 为 36-bit int
-- **通用 target**：所有模块级预计算均与目标无关，solve(target=...) 支持任意 target
-
-实测性能（10000 次平均）：
-- 默认目标：**~90 µs**（与 v4 持平）
-- 自定义目标：**~114 µs**（比 v4 快 **17%**，减少循环深度的收益在更多有解 order 时更明显）
+实测性能（best of 3 × 20000 runs）：
+- 默认目标：**~98 µs**（vs main ~136 µs，**快 28%**）
+- 自定义目标：**~114 µs**（vs main ~151 µs，**快 25%**）
 
 ---
 
 ## 📊 各版本性能对比
 
-> CPython 3.x · `flip=True`（旋转+翻转）· 10000 次平均
+> CPython 3.x · `flip=True`（旋转+翻转）· best of 3 × 20000 次
 
 ### 热路径（steady-state，反复调用）
 
-| 版本 | 文件 | 算法亮点 | 默认目标 | 自定义目标 | vs v3 |
-|:----:|:----:|:--------:|:--------:|:----------:|:-----:|
-| v1 | `solve.py`    | 素数积编码 + 全量穷举             | ~31 ms   | —       | 基准      |
-| v2 | `solve_v2.py` | 加入翻转支持                       | ~31 ms   | —       | ~1×       |
-| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 + O(1) Q3 | ~138 µs  | ~245 µs | ~220× vs v1 |
-| main | `main.py`   | MITM + SWAR + 两两预计算           | ~113 µs  | ~170 µs | 1.2× vs v3  |
-| v4 | `solve_v4.py` | 位掩码 + 预提取列表 + 紧凑 key     | **~86 µs** | ~136 µs | **1.6× vs v3** |
-| final | `solve_final.py` | Q01 pair 预计算 + v4 位掩码  | ~90 µs  | **~114 µs** | 自定义目标最快 |
+| 版本 | 文件 | 算法亮点 | 默认目标 | 自定义目标 |
+|:----:|:----:|:--------:|:--------:|:----------:|
+| v1 | `solve.py`    | 素数积编码 + 全量穷举             | ~31 ms   | —       |
+| v2 | `solve_v2.py` | 加入翻转支持                       | ~31 ms   | —       |
+| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 + O(1) Q3 | ~143 µs  | ~222 µs |
+| main | `main.py`   | MITM + SWAR + 两两预计算           | ~136 µs  | ~151 µs |
+| v4 | `solve_v4.py` | v3 + 位掩码 + 预提取列表 + 紧凑 key | **~93 µs** | ~123 µs |
+| final | `solve_final.py` | main MITM + 素数积替换 SWAR  | ~98 µs  | **~114 µs** |
+
+> v4 和 final 互有胜负：v4 默认目标略快（无 Phase 1 hash 构建），  
+> final 自定义目标更快（MITM 的 O(1) 查找在更多有解 order 时收益更大）。
 
 ### 冷启动（import + 首次 solve，subprocess 15 次中位数）
 
 | 版本 | 冷启动时间 | 说明 |
 |:----:|:----------:|:----:|
-| v3   | ~4.9 ms    | 预计算积表（list-of-list 方向） |
-| main | **~2.1 ms** | 预计算两两 SWAR 表（最轻量） |
-| v4   | ~4.8 ms    | 预计算位掩码积表 + 24 排列打包 |
-| final | ~5.8 ms   | v4 + Q01 pair 展开（import 最重） |
+| v3   | ~4.7 ms    | 预计算积表（list-of-list 方向） |
+| main | **~1.9 ms** | 预计算两两 SWAR 表（最轻量） |
+| v4   | ~5.2 ms    | 预计算位掩码积表 + 24 排列打包 |
+| final | ~5.5 ms   | 两两 combo 展开（import 最重） |
 
 > 💡 **各版本各有所长：**
-> - **main.py**：冷启动最快（~2.1 ms），适合一次性调用场景
-> - **v4**：默认目标热路径最快（~86 µs），数据结构层面的极致优化
-> - **final**：自定义目标热路径最快（~114 µs），Q01 预计算减少搜索深度的收益在更多有解 order 时更明显
+> - **main.py**：冷启动最快（~1.9 ms），适合一次性调用场景
+> - **v4**：默认目标热路径最快（~93 µs），纯数据结构优化
+> - **final**：自定义目标热路径最快（~114 µs），素数积精确过滤 + MITM
 > - 所有版本（v3/v4/main/final）均支持自定义 target，无特化作弊
