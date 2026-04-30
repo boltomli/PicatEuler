@@ -8,3 +8,10 @@ dependencies = [
     "numba>=0.65.0",
     "numpy>=2.4.4",
 ]
+
+[dependency-groups]
+dev = [
+    "cython>=3.2.4",
+    "setuptools>=82.0.1",
+    "wheel>=0.47.0",
+]

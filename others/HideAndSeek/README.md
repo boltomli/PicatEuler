@@ -303,6 +303,28 @@ Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
 > - **v4 / v5**：冷启动与热路径都很稳，属于轻量高效的运行时优化路线
 > - 所有版本均支持自定义 target，统一接口，无特化作弊
 
+### Cython 编译后（`uv` 管理依赖）
+
+使用 `uv` 添加开发依赖后，可将各 solver 原地编译为 Cython 扩展模块：
+
+```bash
+uv add --dev Cython setuptools wheel
+uv run python build_cython.py build_ext --inplace --force
+```
+
+基于编译后的 `.pyd` 再跑 `python bench_solvers.py --quick`，结果如下：
+
+| 版本 | 默认目标 | 通用目标均值 | 冷启动总计 |
+|:----:|:--------:|:------------:|:----------:|
+| v2 | ~23.2 ms | ~23.3 ms | ~29.6 ms |
+| v3 | ~79 µs | ~66 µs | ~5.2 ms |
+| main | ~77 µs | ~68 µs | **~2.3 ms** |
+| v4 | ~39 µs | ~34 µs | ~6.2 ms |
+| v5 | ~40 µs | ~34 µs | ~6.1 ms |
+| final | **~27 µs** | **~25 µs** | ~6.2 ms |
+
+> 结论：这些 solver 在 Cython 下均有明显收益，`final` 仍是热路径最快，`main` 仍是冷启动最快。
+
 ---
 
 ## 🧪 测试与基准
@@ -326,6 +348,7 @@ python test_solvers.py -v     # 详细输出
 ```bash
 python bench_solvers.py           # 完整基准
 python bench_solvers.py --quick   # 快速模式（通常几秒内完成）
+uv run python build_cython.py build_ext --inplace --force  # 编译 Cython 扩展
 ```
 
 输出包含：
