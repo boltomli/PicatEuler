@@ -259,9 +259,9 @@ Phase 1: 遍历 Q23 combos, 两级整除剪枝 → 建 {prod23: [(oa,ob),...]} h
 Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
 ```
 
-实测性能（best of 3 rounds）：
-- 默认目标：**~107 µs**（vs main ~146 µs，**快 27%**）
-- 自定义目标：**~112 µs**（vs main ~156 µs，**快 28%**）
+实测性能（best of 3 rounds，`bench_solvers.py --quick`）：
+- 默认目标：**~57 µs**（全版本最快）
+- 自定义目标均值：**~49 µs**（vs v2 **~720×**）
 
 ---
 
@@ -272,15 +272,16 @@ Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
 ### 热路径（steady-state，反复调用）
 
 | 版本 | 文件 | 算法亮点 | 默认目标 | 通用目标均值 | vs v2 |
-|:----:|:----:|:--------:|:--------:|:----------:|:-----:|
-| v2 | `solve_v2.py` | 素数积 + 全量穷举（基准）          | ~35 ms   | ~35 ms  | 1×      |
-| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 + O(1) Q3 | ~142 µs  | ~116 µs | ~300×   |
-| main | `main.py`   | MITM + SWAR + 两两预计算           | ~122 µs  | ~97 µs  | ~360×   |
-| v4 | `solve_v4.py` | v3 + 位掩码 + 预提取列表 + 紧凑 key | **~82 µs** | **~69 µs** | **~500×** |
-| final | `solve_final.py` | main MITM + 素数积替换 SWAR  | ~82 µs   | ~74 µs  | ~470×   |
+|:----:|:----:|:--------:|:--------:|:------------:|:-----:|
+| v2 | `solve_v2.py` | 素数积 + 全量穷举（基准）            | ~37.3 ms | ~35.1 ms | 1× |
+| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 + O(1) Q3   | ~157 µs  | ~126 µs  | ~279× |
+| main | `main.py` | MITM + SWAR + 两两预计算              | ~118 µs  | ~107 µs  | ~329× |
+| v4 | `solve_v4.py` | v3 + 位掩码 + 预提取列表 + 紧凑 key | ~79 µs   | ~72 µs   | ~489× |
+| v5 | `solve_v5.py` | v4 路线的进一步运行时优化           | ~84 µs   | ~72 µs   | ~488× |
+| final | `solve_final.py` | main MITM + 素数积替换 SWAR   | **~57 µs** | **~49 µs** | **~720×** |
 
-> "通用目标均值"= 7 个不同自定义目标（含 0 解、少解、多解场景）的平均热路径时间。  
-> v4 和 final 互有胜负，总体 v4 略快；完整多目标对比见 `python bench_solvers.py`。
+> "通用目标均值" = 7 个不同自定义目标（含 0 解、少解、多解场景）的平均热路径时间。  
+> 以当前实测结果看，`final` 在默认目标和自定义目标均值上都领先；完整多目标对比见 `python bench_solvers.py`。
 
 ### 冷启动（import + 首次 solve **通用目标**，subprocess 中位数）
 
@@ -289,16 +290,17 @@ Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
 
 | 版本 | import | 首次 solve | 总计 |
 |:----:|:------:|:----------:|:----:|
-| v2   | ~3.9 ms | ~36 ms    | ~40 ms |
-| v3   | ~4.4 ms | ~0.2 ms   | ~4.7 ms |
-| main | **~1.8 ms** | ~0.2 ms | **~2.0 ms** |
-| v4   | ~4.3 ms | ~0.2 ms   | ~4.5 ms |
-| final | ~6.1 ms | ~0.2 ms  | ~6.3 ms |
+| v2   | ~4.7 ms | ~38.8 ms | ~43.4 ms |
+| v3   | ~4.6 ms | ~0.2 ms  | ~4.8 ms |
+| main | **~2.3 ms** | ~0.2 ms | **~2.5 ms** |
+| v4   | ~5.7 ms | ~0.2 ms  | ~5.9 ms |
+| v5   | ~4.4 ms | ~0.2 ms  | ~4.6 ms |
+| final | ~6.0 ms | ~0.2 ms | ~6.2 ms |
 
 > 💡 **各版本各有所长：**
-> - **main.py**：冷启动最快（~2 ms），适合一次性调用场景
-> - **v4**：通用目标热路径最快（~69 µs），纯数据结构优化
-> - **final**：main 的 MITM 框架 + 素数积精确过滤，热路径仅次于 v4
+> - **main.py**：冷启动最快（~2.5 ms），适合一次性调用场景
+> - **final**：当前热路径最快（默认目标 ~57 µs，自定义目标均值 ~49 µs）
+> - **v4 / v5**：冷启动与热路径都很稳，属于轻量高效的运行时优化路线
 > - 所有版本均支持自定义 target，统一接口，无特化作弊
 
 ---
@@ -308,12 +310,12 @@ Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
 ### 正确性测试
 
 ```bash
-python test_solvers.py        # 25 个测试用例，交叉验证全部 5 个 solver（v2/v3/main/v4/final）
+python test_solvers.py        # 25 个测试用例，交叉验证全部 6 个 solver（v2/v3/main/v4/v5/final）
 python test_solvers.py -v     # 详细输出
 ```
 
 覆盖内容：
-- 25 种目标组合的解数量交叉验证（v2 × v3 × main × v4 × final，全部 5 个 solver）
+- 25 种目标组合的解数量交叉验证（v2 × v3 × main × v4 × v5 × final，全部 6 个 solver）
 - 每个解的素数积验证（确保实际满足目标）
 - 零解目标（不可能的组合）
 - 最小目标（1E1L1Z1G1R → 53 解）
@@ -323,11 +325,11 @@ python test_solvers.py -v     # 详细输出
 
 ```bash
 python bench_solvers.py           # 完整基准
-python bench_solvers.py --quick   # 快速模式（~30 秒）
+python bench_solvers.py --quick   # 快速模式（通常几秒内完成）
 ```
 
 输出包含：
-- **热路径表格**：8 种目标 × 5 个 solver，标注每个目标的最快版本和 vs v2 加速比
+- **热路径表格**：8 种目标 × 6 个 solver，标注每个目标的最快版本和 vs v2 加速比
 - **冷启动表格**：import 时间 + 首次 solve 时间 + 总计
 
 ### 各 solver 内置测试
