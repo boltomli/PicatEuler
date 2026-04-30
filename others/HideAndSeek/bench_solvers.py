@@ -28,6 +28,7 @@ sys.path.insert(0, r"D:\exp\PicatEuler\others\HideAndSeek")
 import solve_v2 as v2
 import solve_v3 as v3
 import solve_v4 as v4
+import solve_v5 as v5
 import main as mn
 import solve_final as sf
 
@@ -53,6 +54,7 @@ SOLVERS = [
     ('v3',    v3.solve),
     ('main',  mn.solve),
     ('v4',    v4.solve),
+    ('v5',    v5.solve),
     ('final', sf.solve),
 ]
 
@@ -162,6 +164,7 @@ def run_cold_bench(quick: bool = False):
         ('v3',    'import solve_v3',    f'solve_v3.solve({cold_target_json})'),
         ('main',  'import main',        f'main.solve({cold_target_json})'),
         ('v4',    'import solve_v4',    f'solve_v4.solve({cold_target_json})'),
+        ('v5',    'import solve_v5',    f'solve_v5.solve({cold_target_json})'),
         ('final', 'import solve_final', f'solve_final.solve({cold_target_json})'),
     ]
 

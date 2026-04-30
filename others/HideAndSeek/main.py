@@ -235,8 +235,13 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
         h2t[key] = tbl
 
     # Phase 2: probe half-1 (Q0+Q1) against half-2
-    raw: list[tuple[int, ...]] = []
-    ra = raw.append
+    # Deduplication: different shape→quadrant assignments may produce identical
+    # physical mask patterns if two shapes share an orientation bitmask.
+    # We use a set of 36-bit keys (4×9-bit orient masks packed) to guard.
+    oris = _ORIS
+    seen: set[int] = set()
+    solutions: list[dict] = []
+    sa = solutions.append
     for s0, s1, s2, s3 in _PERMS:
         h2 = h2t[(s2, s3)]
         if not h2:
@@ -247,15 +252,13 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
                 continue
             ms = h2g(tb - b5)
             if ms is not None:
+                m0 = oris[s0][oa]; m1 = oris[s1][ob]
                 for o2, o3 in ms:
-                    ra((s0, s1, s2, s3, oa, ob, o2, o3))
-
-    # Phase 3: build result
-    solutions: list[dict] = []
-    for s0, s1, s2, s3, o0, o1, o2, o3 in raw:
-        solutions.append({
-            'assignment': [(s0, 0, o0), (s1, 1, o1), (s2, 2, o2), (s3, 3, o3)],
-        })
+                    key = m0 | (m1 << 9) | (oris[s2][o2] << 18) | (oris[s3][o3] << 27)
+                    if key not in seen:
+                        seen.add(key)
+                        sa({'assignment': [(s0, 0, oa), (s1, 1, ob),
+                                           (s2, 2, o2), (s3, 3, o3)]})
     return solutions
 
 

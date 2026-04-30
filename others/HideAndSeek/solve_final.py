@@ -187,6 +187,41 @@ _PERMS_PACKED = [
 # Pre-extract Q23 items list for Phase 1 iteration
 _Q23_LIST = list(_Q23.items())
 
+# ── Phase 1 cache ─────────────────────────────────────────────────────────────
+# Phase 1 (building h23 hash table) depends only on the target value.
+# Cache the last result so repeated calls with the same target skip Phase 1.
+
+_h23_cache_key: int | None = None
+_h23_cache_val: dict | None = None
+
+
+def _build_h23(tgt: int) -> dict:
+    """Build Phase 1 Q23 hash tables for the given target (prime-product int)."""
+    global _h23_cache_key, _h23_cache_val
+    if _h23_cache_key == tgt:
+        return _h23_cache_val  # type: ignore[return-value]
+
+    h23: dict = {}
+    for key, groups in _Q23_LIST:
+        tbl: dict = {}
+        for prod_a, oa, inner in groups:
+            if tgt % prod_a:
+                continue
+            for prod23, ob in inner:
+                if tgt % prod23:
+                    continue
+                if prod23 in tbl:
+                    tbl[prod23].append((oa, ob))
+                else:
+                    tbl[prod23] = [(oa, ob)]
+        if tbl:
+            h23[key] = tbl
+
+    _h23_cache_key = tgt
+    _h23_cache_val = h23
+    return h23
+
+
 # ── Solver ────────────────────────────────────────────────────────────────────
 
 def solve(target: dict[str, int] | None = None) -> list[dict]:
@@ -207,24 +242,14 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
     else:
         tgt = target
 
-    # Phase 1: build Q23 hash tables with two-level divisibility pruning
-    h23 = {}
-    for key, groups in _Q23_LIST:
-        tbl = {}
-        for prod_a, oa, inner in groups:
-            if tgt % prod_a:
-                continue
-            for prod23, ob in inner:
-                if tgt % prod23:
-                    continue
-                if prod23 in tbl:
-                    tbl[prod23].append((oa, ob))
-                else:
-                    tbl[prod23] = [(oa, ob)]
-        if tbl:
-            h23[key] = tbl
+    # Phase 1: build (or retrieve cached) Q23 hash tables
+    h23 = _build_h23(tgt)
 
     # Phase 2: probe Q01 combos against Q23 hash tables
+    # Deduplication guard: different shape→quadrant assignments may produce
+    # identical physical mask patterns. Use 36-bit packed orient key.
+    oris = _ORIS
+    seen: set[int] = set()
     solutions = []
     sa = solutions.append
     h23_get = h23.get
@@ -239,11 +264,15 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
             needed = tgt // prod01
             ms = h2g(needed)
             if ms is not None:
+                m0 = oris[s0][oa]; m1 = oris[s1][ob]
                 for o2, o3 in ms:
-                    sa({'assignment': [
-                        (s0, 0, oa), (s1, 1, ob),
-                        (s2, 2, o2), (s3, 3, o3),
-                    ]})
+                    key = m0 | (m1 << 9) | (oris[s2][o2] << 18) | (oris[s3][o3] << 27)
+                    if key not in seen:
+                        seen.add(key)
+                        sa({'assignment': [
+                            (s0, 0, oa), (s1, 1, ob),
+                            (s2, 2, o2), (s3, 3, o3),
+                        ]})
 
     return solutions
 

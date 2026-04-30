@@ -19,6 +19,7 @@ sys.path.insert(0, r"D:\exp\PicatEuler\others\HideAndSeek")
 import solve_v2 as v2
 import solve_v3 as v3
 import solve_v4 as v4
+import solve_v5 as v5
 import main as mn
 import solve_final as sf
 
@@ -33,6 +34,7 @@ _SOLVER_ORI_TABLES = {
     'v2':    (v2._ALL_ORIS, v2.board_q, 'list'),    # orient = [0/1 x 9]
     'v3':    (v3._ALL_ORIS, v3.board_q, 'list'),
     'v4':    (v4._ALL_BMS,  v4.board_q, 'bitmask'),  # orient = 9-bit int
+    'v5':    (v5._ALL_BMS,  v5.board_q, 'bitmask'),  # orient = 9-bit int
     'main':  (mn._ORIS,     None,       'main'),      # 9-bit MSB-first mask
     'final': (sf._ORIS,     None,       'main'),
 }
@@ -125,6 +127,7 @@ SOLVERS = {
     'v3': v3.solve,
     'main': mn.solve,
     'v4': v4.solve,
+    'v5': v5.solve,
     'final': sf.solve,
 }
 
