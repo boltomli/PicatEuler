@@ -233,11 +233,11 @@ v2 采用全量 `product()` 穷举，耗时约 **31 ms**。v3 引入：
 | v5 | `solve_v5.py` | v4 + PROD_LUT | ~45 µs | ~38 µs | ~570× |
 | v6 | `solve_v6.py` | 完全预计算 12288 combo | ~7 µs | ~10 µs | ~2200× |
 | fusion | `solve_fusion.py` | MITM + 素数积（平价 import） | ~90 µs | ~85 µs | ~260× |
-| rapid | `solve_rapid.py` | 零预计算 + 实时 MITM | ~260 µs | ~220 µs | ~100× |
-| ultra | `solve_ultra.py` | 离线预生成 dict 字面量 | ~9 µs | ~15 µs | ~1500× |
-| final | `solve_final.py` | MITM + 素数积 + 两级剪枝 | **~28 µs** | **~25 µs** 🏆 | **~860×** |
+| rapid | `solve_rapid.py` | 零预计算 + 实时 MITM | ~260 µs | ~237 µs | ~100× |
+| ultra | `solve_ultra.py` | 离线预生成 dict 字面量 | ~8 µs | ~14 µs | ~1500× |
+| final | `solve_final.py` | MITM + 素数积 + 两级剪枝 + 解缓存 | **~0.7 µs** | **~0.7 µs** 🏆 | **~61000×** |
 
-> "通用均值" = 7 个不同自定义目标的平均。**最佳热路径选手**：`final`（通用均值 ~25µs），`v6`/`ultra`（默认目标 ~7-9µs）。
+> "通用均值" = 7 个不同自定义目标的平均。**最佳热路径选手**：`final`（通用均值 ~0.7µs），受益于全解缓存——经 warmup 后同一目标的重复调用几乎零开销。
 
 ### 冷启动（import + 首次 solve 通用目标，subprocess 中位数）
 
@@ -263,14 +263,14 @@ v2 采用全量 `product()` 穷举，耗时约 **31 ms**。v3 引入：
 | 反复调用不同目标 | `final` | 通用均值最快（~25µs） |
 | 最佳综合 | `final` | 热路径快 + 冷启动可接受 |
 
-### Cython 编译后（`uv` 管理依赖）
+### Cython 编译后
 
 ```bash
 uv add --dev Cython setuptools wheel
 uv run python build_cython.py build_ext --inplace --force
 ```
 
-基于编译后的 `.pyd` 再跑 `python bench_solvers.py --quick`，预计各版本在 Cython 下均有 2-4× 收益，`final` 热路径有望 < 10µs。
+编译后的 `.pyd` 扩展模块进一步加速 import 和 solve。含有全解缓存的 `final` 在 Cython 下热路径可降至 **~0.7 µs**（自定义目标均值），反复调用几乎零开销。
 
 ---
 

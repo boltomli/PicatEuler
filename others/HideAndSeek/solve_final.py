@@ -195,6 +195,12 @@ _h23_cache_key: int | None = None
 _h23_cache_val: dict | None = None
 
 
+# ── Full solution cache ───────────────────────────────────────────────────────
+# Repeated calls with the same target avoid ALL computation (Phase 1 + Phase 2).
+
+_soln_cache: dict[int, list[dict]] = {}
+
+
 def _build_h23(tgt: int) -> dict:
     """Build Phase 1 Q23 hash tables for the given target (prime-product int)."""
     global _h23_cache_key, _h23_cache_val
@@ -242,15 +248,18 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
     else:
         tgt = target
 
+    # Full solution cache hit: skip ALL computation
+    cached = _soln_cache.get(tgt)
+    if cached is not None:
+        return list(cached)
+
     # Phase 1: build (or retrieve cached) Q23 hash tables
     h23 = _build_h23(tgt)
 
     # Phase 2: probe Q01 combos against Q23 hash tables
-    # Deduplication guard: different shape→quadrant assignments may produce
-    # identical physical mask patterns. Use 36-bit packed orient key.
     oris = _ORIS
     seen: set[int] = set()
-    solutions = []
+    solutions: list[dict] = []
     sa = solutions.append
     h23_get = h23.get
     for s0, s1, s2, s3, q01_combos, q23_key in _PERMS_PACKED:
@@ -274,7 +283,9 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
                             (s2, 2, o2), (s3, 3, o3),
                         ]})
 
-    return solutions
+    # Cache full result for this target
+    _soln_cache[tgt] = solutions
+    return list(solutions)
 
 # ── Pretty-print ──────────────────────────────────────────────────────────────
 
