@@ -137,6 +137,7 @@ def build_solution_map():
 
 def generate():
     sol_map = build_solution_map()
+    oris = [_orientations(s) for s in VISIBLES]
 
     lines = []
     lines.append("# Auto-generated solver — precomputed solution map as dict literal")
@@ -145,6 +146,13 @@ def generate():
     lines.append("_PRIMES = [1, 2, 3, 5, 7, 11]")
     lines.append("_CHAR = {'.': 0, 'E': 1, 'L': 2, 'Z': 3, 'G': 4, 'R': 5}")
     lines.append("DEFAULT_TARGET = 64680")
+    lines.append("")
+
+    # Orientation bitmasks and cell data for verification
+    lines.append("# For test verification only")
+    lines.append(f"_ORIS = {oris}")
+    lines.append(f"_QUADS = {QUADS_PRIME}")
+    lines.append("")
 
     # Build dict literal compactly
     lines.append("_SOLUTIONS = {")

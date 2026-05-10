@@ -44,7 +44,6 @@ Architecture (same MITM as main.py)
 """
 
 from __future__ import annotations
-from collections import Counter
 import itertools
 
 # ── Animal encoding (prime numbers) ──────────────────────────────────────────

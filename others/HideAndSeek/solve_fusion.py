@@ -23,7 +23,7 @@ import itertools
 # ======================= Game Data =======================
 
 ANIMAL_CHARS: dict[str, int] = {'.': 0, 'E': 1, 'L': 2, 'Z': 3, 'G': 4, 'R': 5}
-CHAR_ANIMALS: dict[int, str] = {v: k for k, v in ANIMAL_CHARS.items()}
+CHAR_ANIMALS = {v: k for k, v in ANIMAL_CHARS.items()}
 NUM_ANIMALS = 6
 
 # Prime encoding for product-based lookup
@@ -209,14 +209,12 @@ def format_solution(sol: dict) -> str:
         for p in range(9):
             r, c = divmod(p, 3)
             if m & (1 << (8 - p)):
-                board[ro+r][co+c] = f' {CHAR_ANIMALS[_ANIMAL_CHARS.get(QUADRANTS[qi][r][c], 0)]}'
+                ch = QUADRANTS[qi][r][c]
+                board[ro+r][co+c] = f' {ch}'
             else:
                 board[ro+r][co+c] = '##'
     return '\n'.join('  '.join(f'{board[r][c]:>2s}' for c in range(6))
                      for r in range(6))
-
-# Pre-build animal char map for display
-_ANIMAL_CHARS = {v: k for k, v in ANIMAL_CHARS.items()}
 
 def print_solutions(solutions: list[dict]) -> None:
     sn = ['Shape1', 'Shape2', 'Shape3', 'Shape4']

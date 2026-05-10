@@ -21,6 +21,7 @@ import solve_v3 as v3
 import solve_v4 as v4
 import solve_v5 as v5
 import solve_v6 as v6
+import solve_ultra as ult
 import main as mn
 import solve_final as sf
 import solve_fusion as fus
@@ -43,6 +44,7 @@ _SOLVER_ORI_TABLES = {
     'final': (sf._ORIS,     None,       'main'),
     'fusion': (fus._ORIS,   None,       'fusion'),
     'rapid':  (rap._ORIS,   None,       'rapid'),
+    'ultra':  (ult._ORIS,   None,       'ultra'),
 }
 
 # Cell data for main/final — need prime-encoded values for product verification
@@ -54,6 +56,7 @@ _MAIN_QUADS = [
 _FINAL_QUADS = sf.QUADS  # already prime-encoded
 _FUSION_QUADS = fus.QUADS_PRIME  # already prime-encoded
 _RAPID_QUADS = rap.QUADS_PRIME  # already prime-encoded
+_ULTRA_QUADS = ult._QUADS       # already prime-encoded
 
 
 def _verify_solution(solver_name: str, sol: dict, target_int: int) -> bool:
@@ -84,6 +87,11 @@ def _verify_solution(solver_name: str, sol: dict, target_int: int) -> bool:
                     prod *= qcells[qi][p]
         elif fmt == 'rapid':
             qcells = _RAPID_QUADS
+            for p in range(9):
+                if orient & (1 << (8 - p)):
+                    prod *= qcells[qi][p]
+        elif fmt == 'ultra':
+            qcells = _ULTRA_QUADS
             for p in range(9):
                 if orient & (1 << (8 - p)):
                     prod *= qcells[qi][p]
@@ -146,6 +154,7 @@ SOLVERS = {
     'v4': v4.solve,
     'v5': v5.solve,
     'v6': v6.solve,
+    'ultra': ult.solve,
     'fusion': fus.solve,
     'rapid': rap.solve,
     'final': sf.solve,
