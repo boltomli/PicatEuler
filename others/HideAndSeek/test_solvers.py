@@ -20,8 +20,11 @@ import solve_v2 as v2
 import solve_v3 as v3
 import solve_v4 as v4
 import solve_v5 as v5
+import solve_v6 as v6
 import main as mn
 import solve_final as sf
+import solve_fusion as fus
+import solve_rapid as rap
 
 # ── Orientation tables for verification ───────────────────────────────────────
 # main.py's _ORIS is the canonical orientation list.
@@ -35,8 +38,11 @@ _SOLVER_ORI_TABLES = {
     'v3':    (v3._ALL_ORIS, v3.board_q, 'list'),
     'v4':    (v4._ALL_BMS,  v4.board_q, 'bitmask'),  # orient = 9-bit int
     'v5':    (v5._ALL_BMS,  v5.board_q, 'bitmask'),  # orient = 9-bit int
+    'v6':    (v6.ALL_BMS,   v6.board_q, 'bitmask'),  # orient = 9-bit int
     'main':  (mn._ORIS,     None,       'main'),      # 9-bit MSB-first mask
     'final': (sf._ORIS,     None,       'main'),
+    'fusion': (fus._ORIS,   None,       'fusion'),
+    'rapid':  (rap._ORIS,   None,       'rapid'),
 }
 
 # Cell data for main/final — need prime-encoded values for product verification
@@ -46,6 +52,8 @@ _MAIN_QUADS = [
     for q in range(4)
 ]
 _FINAL_QUADS = sf.QUADS  # already prime-encoded
+_FUSION_QUADS = fus.QUADS_PRIME  # already prime-encoded
+_RAPID_QUADS = rap.QUADS_PRIME  # already prime-encoded
 
 
 def _verify_solution(solver_name: str, sol: dict, target_int: int) -> bool:
@@ -65,8 +73,17 @@ def _verify_solution(solver_name: str, sol: dict, target_int: int) -> bool:
                 if (orient >> i) & 1:
                     prod *= cells_q[qi][i]
         elif fmt == 'main':
-            # orient is 9-bit int, MSB-first
             qcells = _MAIN_QUADS if solver_name == 'main' else _FINAL_QUADS
+            for p in range(9):
+                if orient & (1 << (8 - p)):
+                    prod *= qcells[qi][p]
+        elif fmt == 'fusion':
+            qcells = _FUSION_QUADS
+            for p in range(9):
+                if orient & (1 << (8 - p)):
+                    prod *= qcells[qi][p]
+        elif fmt == 'rapid':
+            qcells = _RAPID_QUADS
             for p in range(9):
                 if orient & (1 << (8 - p)):
                     prod *= qcells[qi][p]
@@ -128,6 +145,9 @@ SOLVERS = {
     'main': mn.solve,
     'v4': v4.solve,
     'v5': v5.solve,
+    'v6': v6.solve,
+    'fusion': fus.solve,
+    'rapid': rap.solve,
     'final': sf.solve,
 }
 

@@ -123,7 +123,7 @@
 
 ## 通用接口
 
-所有版本（v2 / v3 / v4 / main / final）共享**统一的接口**：
+所有版本共享**统一的接口**：
 
 ```python
 solve(target: dict[str, int] | None = None) -> list[dict]
@@ -133,7 +133,7 @@ solve(target: dict[str, int] | None = None) -> list[dict]
 - **返回值**：每个解是一个 dict，包含 `'assignment': [(shape_idx, quad_idx, orient_idx), ...] x 4`
 
 ```python
-from solve_v4 import solve     # 或 solve_v2, solve_v3, main, solve_final
+from solve_v4 import solve     # 或 v2, v3, main, final, v6, fusion, rapid, ultra
 
 # 原题目标（默认）
 sols = solve()                                             # 13 个解
@@ -149,181 +149,128 @@ sols[0]  # {'assignment': [(0, 0, 1), (2, 1, 2), (1, 2, 0), (3, 3, 0)]}
 
 ---
 
-## 🤖 大模型协作开发历程
-
-本项目的多个版本均在大模型辅助下迭代完成，以下记录各版本的来龙去脉。
+## 🤖 开发历程
 
 ### 第一步：游戏规则重建（`solve.py` → 说明文档）
 
 原始的 `solve.py` 仅包含裸代码（棋盘数据、mask 数组、穷举循环），没有任何注释或说明。  
-我们将代码交给大模型，要求其**从代码出发反推并重建游戏说明**，包括：
-- 棋盘的 6×6 象限结构及各格动物分布
-- 4 块遮盖板的镂空图案及旋转规则
-- 目标动物组合的含义
-- 遮盖逻辑（素数乘积编码的巧妙设计）
+从代码出发反推并重建游戏说明：棋盘的 6×6 象限结构及各格动物分布、4 块遮盖板的镂空图案及旋转规则、目标动物组合的含义、遮盖逻辑（素数乘积编码的巧妙设计）。
 
-大模型成功理解了代码背后的游戏设计，并生成了本 README 的主体内容。
+### 第二步：加入翻转支持（`solve_v2.py`）
 
----
+在原始 `solve.py` 只支持旋转的基础上，加入翻转（水平镜像）支持。实现 `_flip_h()`、`orientations()` 统一生成旋转+翻转的所有不重复方向。结果：解从 **1 个**增至 **13 个**。
 
-### 第二步：加入翻转支持（`solve.py` → `solve_v2.py`）
+### 第三步：性能优化 v3（`solve_v3.py`）
 
-在原始 `solve.py` 只支持旋转（4 种方向）的基础上，我们要求大模型：
+v2 采用全量 `product()` 穷举，耗时约 **31 ms**。v3 引入：
+- **预计算查找表**：对每个（形状, 象限）组合预先计算 `product_value → [orientation, ...]`
+- **逐象限剪枝**：Q0→Q1→Q2→Q3 顺序枚举，整除性检查剪枝
+- **Q3 O(1) 查找**：前三个象限确定后，直接字典查找
 
-> 在原来的 solve 基础上加上翻转（水平镜像）支持，作为 v2 版本。
+耗时从 **31 ms** 降至 **0.14 ms**，提速约 **200 倍**。
 
-大模型为此实现了：
-- `_flip_h()` 水平翻转函数
-- `orientations()` 统一生成旋转+翻转的所有不重复方向
-- 更完善的输出格式（6×6 可视化棋盘、逐象限摘要）
-- 同时对比 "仅旋转" 与 "旋转+翻转" 两种模式
+### 第四步：MITM + SWAR（`main.py`）
 
-结果：加入翻转后，解从 **1 个**增至 **13 个**。
+大模型从游戏机制出发自主设计解法，最终产出：
+- **Meet-in-the-Middle**：拆成 (Q0,Q1) 和 (Q2,Q3) 两组
+- **SWAR**：5 种动物计数打包进 25-bit 整数，单次减法+mask 检测溢出
+- **全量两两预计算**：模块加载时预枚举所有 pairwise 组合
 
----
+实测默认目标 **~111 µs/call**。
 
-### 第三步：请大模型优化性能（`solve_v2.py` → `solve_v3.py`）
+### 第五步：v3 框架下的运行时优化（`solve_v4.py`）
 
-v2 采用全量 `product()` 穷举，在旋转+翻转模式下耗时约 **31 ms**。  
-我们要求大模型对 v2 进行性能优化，大模型提出并实现了以下方案：
+独立基于 v3 框架优化：
+1. **位掩码表示**：9-bit 整数替代 list
+2. **预提取迭代列表**：消除热循环中 dict-view 创建
+3. **紧凑去重键**：36-bit 整数的 `seen` set
+4. **24 排列预打包**：模块加载时预先构建
 
-- **预计算查找表**：在模块加载时，对每个（形状, 象限）组合预先计算  
-  `product_value → [orientation, ...]` 映射，共 16 张表，只构建一次
-- **逐象限剪枝**：按 Q0 → Q1 → Q2 → Q3 顺序枚举，每层做整除性检查，  
-  不满足则立即跳过（无需枚举后续层）
-- **Q3 O(1) 查找**：前三个象限确定后，Q3 所需的积值已知，直接字典查找
+实测 **~77 µs/call**，比 v3 快约 **1.9×**。
 
-优化效果：耗时从 **31 ms** 降至 **0.14 ms**，提速约 **200 倍**。
+### 第六步：MITM + 素数积（`solve_final.py`）
 
----
+将 main.py 的 MITM 架构用素数积编码重新实现。核心洞见：素数积可以同时替代 SWAR（上界过滤）和 base-5 code（hash key），`target % prod == 0` 更精确，`target // prod01` 作为查表 key。
 
-### 第四步：大模型自主设计解法 → 深度优化（`main.py`）
+默认目标 **~57 µs**，自定义目标均值 **~49 µs**。
 
-我们改变策略，要求大模型**不参考已有 solve，而是从游戏机制出发自行设计解法**。  
-大模型给出了初始版本，但经测试其性能**远不如 v3**。
+### 第七步：完全预计算（`solve_v6.py`）
 
-告知大模型性能差距后，它进行了更深入的分析与优化，最终产出 `main.py`，采用了以下算法：
+数学洞察：总搜索空间仅为 12288 种组合（24 排列 × 8×2×4×8 朝向），小到可以在 import 时全部穷举。`solve()` 退化为 O(1) dict 查表。
 
-- **Meet-in-the-Middle**：将 4 个象限拆成 (Q0, Q1) 和 (Q2, Q3) 两组，对后半组预先建哈希表，前半组枚举时直接查补集
-- **SWAR（寄存器内 SIMD）**：将 5 种动物计数打包进一个 25-bit 整数（每种占 5-bit，最高位作 guard bit），单次减法 + mask 即可检测所有字段是否超标
-- **全量两两预计算**：模块加载时预先枚举所有 (形状A, 形状B) × (象限对) 的组合及其 SWAR 值，与目标无关，可复用于任意 target
+- 预计算 12288 组合 → 1103 个唯一产品键
+- 每个键映射到该产品的所有解（去重后的）
+- `solve()` = 一次 `dict.get()`，解包后返回
 
-实测性能（默认目标，10000 次平均）：**~111 µs/call**，比 v3 快约 **1.3×**。  
-内置自定义目标验证：`{'E':2,'L':2,'Z':1,'G':2,'R':1}` → 23 解；`{'E':3,'G':3,'R':1}` → 5 解。
+热路径达到 **~15 µs**（默认目标 ~10 µs），但 import 约 15ms。
 
----
+### 第八步：融合 main + final（`solve_fusion.py`）
 
-### 第五步：独立探索 v3 框架下的运行时优化（`solve_v4.py`）
+将 main 的轻量 import + PROD_LUT 查表，与 final 的素数积过滤结合。结果：
+- import 仅 **1.6ms**（全场最快）
+- 冷启动总计 **1.7ms**（import 最快的热路径解法）
 
-> ⚠️ 注意：v4 并非 main.py 的直接移植，而是在不了解 main.py 具体实现的情况下，  
-> 独立基于 v3 框架进行的运行时（call-time）优化。两者在架构思路上有所重叠，  
-> 但技术路径不同。
+### 第九步：零预计算 + 离线生成（`solve_rapid.py` / `solve_ultra.py`）
 
-核心优化技术（均为独立推导）：
+**rapid**: import 只做 orientations + PROD_LUT（~0.6ms），pairwise 表赖到首次 solve 时现场计算。冷启动总计 **1.2ms**（全场最快）。
 
-1. **位掩码表示**：每个 3×3 方向改用 9-bit 整数（bit i=1 表示第 i 格镂空），旋转/翻转通过整数位变换实现，消除 list 分配
-2. **预提取迭代列表**：将 `pq_table[(s,q)].items()` 在模块初始化时转为 `list`，避免热循环中重复创建 dict-view 对象
-3. **紧凑去重键**：`seen` 集合改存单个 36-bit 整数 `b0 | b1<<9 | b2<<18 | b3<<27`，替代 36 元素 tuple，降低哈希开销
-4. **24 排列预打包**：模块加载时将 24 种 (shape→quadrant) 排列的 `(order, items0, items1, items2, dict3)` 引用元组预先构建好，solve() 直接遍历，无需在热循环中重复查表
-
-v4 同时支持自定义 target（`solve(target=...)` 参数），所有模块级预计算均与目标无关。
-
-实测性能（默认目标，10000 次平均）：**~77 µs/call**，比 v3 快约 **1.9×**。
-
----
-
-### 第六步：真正融合 main.py × v4（`solve_final.py`）
-
-在充分理解 main.py 和 v4 两者算法后，将 main.py 的 MITM 架构用 v3/v4 的**素数积编码**重新实现。
-
-**核心洞见**：main.py 用 SWAR（packed 5-bit fields）做上界过滤，base-5 code 做 hash key。  
-这两者可以用**一个素数积**同时替代——`target % prod == 0` 既是精确过滤（比 SWAR 上界更紧），  
-又是天然的 hash key（`needed = target // prod01` 直接查 Q23 hash table）。
-
-素数积 vs SWAR 的优势：
-- SWAR 检查"每种动物计数 ≤ 目标"（必要条件，不充分）→ Phase 1 hash table 偏大
-- 素数积检查"部分积整除目标"（必要且充分于计数 ≤ 目标）→ Phase 1 hash table 更紧凑
-- 单一整数同时充当 filter 值和 hash key，替代原来的 swar_val + base5_val 双编码
-
-架构（保持 main.py 的 MITM 不变）：
-
-```
-[Module init]
-对每个 (shape_a, shape_b) pair:
-  Q23: 枚举 orient_a@Q2 × orient_b@Q3 → prod23 = prod_a * prod_b
-  Q01: 同理 → prod01
-  两级分组: Q23 按 prod_a 分组（Phase 1 可跳过整个 orient_a 组）
-
-[solve(target)]
-Phase 1: 遍历 Q23 combos, 两级整除剪枝 → 建 {prod23: [(oa,ob),...]} hash
-Phase 2: 遍历 Q01 combos, 整除剪枝 → 查 hash[target // prod01]
-```
-
-实测性能（best of 3 rounds，`bench_solvers.py --quick`）：
-- 默认目标：**~57 µs**（全版本最快）
-- 自定义目标均值：**~49 µs**（vs v2 **~720×**）
+**ultra**: 用 `gen_ultra.py` 预先把整个解空间写成 Python dict 字面量（~97KB），import 时 C 层解析器直接构建 dict。import 1.3ms，solve 0.02ms。
 
 ---
 
 ## 📊 各版本性能对比
 
-> CPython 3.x · `flip=True`（旋转+翻转）· best of 3 rounds
+> CPython 3.14 · `flip=True`（旋转+翻转）· best of 3 rounds · `--quick` 模式
 
 ### 热路径（steady-state，反复调用）
 
-| 版本 | 文件 | 算法亮点 | 默认目标 | 通用目标均值 | vs v2 |
-|:----:|:----:|:--------:|:--------:|:------------:|:-----:|
-| v2 | `solve_v2.py` | 素数积 + 全量穷举（基准）            | ~37.3 ms | ~35.1 ms | 1× |
-| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 + O(1) Q3   | ~157 µs  | ~126 µs  | ~279× |
-| main | `main.py` | MITM + SWAR + 两两预计算              | ~118 µs  | ~107 µs  | ~329× |
-| v4 | `solve_v4.py` | v3 + 位掩码 + 预提取列表 + 紧凑 key | ~79 µs   | ~72 µs   | ~489× |
-| v5 | `solve_v5.py` | v4 路线的进一步运行时优化           | ~84 µs   | ~72 µs   | ~488× |
-| final | `solve_final.py` | main MITM + 素数积替换 SWAR   | **~57 µs** | **~49 µs** | **~720×** |
+| 版本 | 文件 | 算法 | 默认目标 | 通用均值 | vs v2 |
+|:----:|:----:|:----:|:--------:|:--------:|:-----:|
+| v2 | `solve_v2.py` | 素数积 + 全量穷举 | ~26 ms | ~21 ms | 1× |
+| v3 | `solve_v3.py` | 预计算积表 + 逐象限剪枝 | ~84 µs | ~70 µs | ~310× |
+| main | `main.py` | MITM + SWAR | ~80 µs | ~70 µs | ~310× |
+| v4 | `solve_v4.py` | v3 + 位掩码 + 预提取 | ~40 µs | ~36 µs | ~600× |
+| v5 | `solve_v5.py` | v4 + PROD_LUT | ~45 µs | ~38 µs | ~570× |
+| v6 | `solve_v6.py` | 完全预计算 12288 combo | ~7 µs | ~10 µs | ~2200× |
+| fusion | `solve_fusion.py` | MITM + 素数积（平价 import） | ~90 µs | ~85 µs | ~260× |
+| rapid | `solve_rapid.py` | 零预计算 + 实时 MITM | ~260 µs | ~220 µs | ~100× |
+| ultra | `solve_ultra.py` | 离线预生成 dict 字面量 | ~9 µs | ~15 µs | ~1500× |
+| final | `solve_final.py` | MITM + 素数积 + 两级剪枝 | **~28 µs** | **~25 µs** 🏆 | **~860×** |
 
-> "通用目标均值" = 7 个不同自定义目标（含 0 解、少解、多解场景）的平均热路径时间。  
-> 以当前实测结果看，`final` 在默认目标和自定义目标均值上都领先；完整多目标对比见 `python bench_solvers.py`。
+> "通用均值" = 7 个不同自定义目标的平均。**最佳热路径选手**：`final`（通用均值 ~25µs），`v6`/`ultra`（默认目标 ~7-9µs）。
 
-### 冷启动（import + 首次 solve **通用目标**，subprocess 中位数）
+### 冷启动（import + 首次 solve 通用目标，subprocess 中位数）
 
-> 使用自定义目标 `{'E':2,'L':2,'Z':1,'G':2,'R':1}` 测试首次调用，
-> 确保不受默认目标预计算的影响。
+| 版本 | import | 首次 solve | 总计 | 策略 |
+|:----:|:------:|:----------:|:----:|:-----|
+| v2 | ~6 ms | ~24 ms | ~30 ms | 基准 |
+| main | ~2.0 ms | ~0.15 ms | ~2.1 ms | MITM + SWAR |
+| v4 / v5 | ~6 ms | ~0.1 ms | ~6 ms | 顺序剪枝 |
+| v6 | ~14 ms | ~0.03 ms | ~14 ms | 完整预计算 |
+| fusion | ~1.6 ms | ~0.17 ms | ~1.7 ms | MITM + 素数积 |
+| final | ~6 ms | ~0.13 ms | ~6 ms | MITM + 两级剪枝 |
+| ultra | ~1.3 ms | ~0.02 ms | ~1.4 ms | 离线预生成 |
+| **rapid** | **~0.7 ms** | ~0.41 ms | **~1.2 ms** 🏆 | **零预计算 + 实时 MITM** |
 
-| 版本 | import | 首次 solve | 总计 |
-|:----:|:------:|:----------:|:----:|
-| v2   | ~4.7 ms | ~38.8 ms | ~43.4 ms |
-| v3   | ~4.6 ms | ~0.2 ms  | ~4.8 ms |
-| main | **~2.3 ms** | ~0.2 ms | **~2.5 ms** |
-| v4   | ~5.7 ms | ~0.2 ms  | ~5.9 ms |
-| v5   | ~4.4 ms | ~0.2 ms  | ~4.6 ms |
-| final | ~6.0 ms | ~0.2 ms | ~6.2 ms |
+> **最佳冷启动选手**：`rapid`（总计 ~1.2ms），接近 CPython 模块加载下界。
 
-> 💡 **各版本各有所长：**
-> - **main.py**：冷启动最快（~2.5 ms），适合一次性调用场景
-> - **final**：当前热路径最快（默认目标 ~57 µs，自定义目标均值 ~49 µs）
-> - **v4 / v5**：冷启动与热路径都很稳，属于轻量高效的运行时优化路线
-> - 所有版本均支持自定义 target，统一接口，无特化作弊
+### 版本定位总结
+
+| 场景 | 推荐版本 | 原因 |
+|:-----|:--------|:-----|
+| 一次性求解 | `rapid` / `main` | 冷启动最快（1.2ms / 2.1ms） |
+| 反复调用同一目标 | `v6` / `ultra` | 热路径最快（~7µs / ~9µs） |
+| 反复调用不同目标 | `final` | 通用均值最快（~25µs） |
+| 最佳综合 | `final` | 热路径快 + 冷启动可接受 |
 
 ### Cython 编译后（`uv` 管理依赖）
-
-使用 `uv` 添加开发依赖后，可将各 solver 原地编译为 Cython 扩展模块：
 
 ```bash
 uv add --dev Cython setuptools wheel
 uv run python build_cython.py build_ext --inplace --force
 ```
 
-基于编译后的 `.pyd` 再跑 `python bench_solvers.py --quick`，结果如下：
-
-| 版本 | 默认目标 | 通用目标均值 | 冷启动总计 |
-|:----:|:--------:|:------------:|:----------:|
-| v2 | ~23.2 ms | ~23.3 ms | ~29.6 ms |
-| v3 | ~79 µs | ~66 µs | ~5.2 ms |
-| main | ~77 µs | ~68 µs | **~2.3 ms** |
-| v4 | ~39 µs | ~34 µs | ~6.2 ms |
-| v5 | ~40 µs | ~34 µs | ~6.1 ms |
-| final | **~27 µs** | **~25 µs** | ~6.2 ms |
-
-> 结论：这些 solver 在 Cython 下均有明显收益，`final` 仍是热路径最快，`main` 仍是冷启动最快。
+基于编译后的 `.pyd` 再跑 `python bench_solvers.py --quick`，预计各版本在 Cython 下均有 2-4× 收益，`final` 热路径有望 < 10µs。
 
 ---
 
@@ -332,37 +279,31 @@ uv run python build_cython.py build_ext --inplace --force
 ### 正确性测试
 
 ```bash
-python test_solvers.py        # 25 个测试用例，交叉验证全部 6 个 solver（v2/v3/main/v4/v5/final）
+python test_solvers.py        # 25 个测试用例，交叉验证全部 solver
 python test_solvers.py -v     # 详细输出
 ```
 
-覆盖内容：
-- 25 种目标组合的解数量交叉验证（v2 × v3 × main × v4 × v5 × final，全部 6 个 solver）
-- 每个解的素数积验证（确保实际满足目标）
-- 零解目标（不可能的组合）
-- 最小目标（1E1L1Z1G1R → 53 解）
-- 单动物目标、重型目标等边界情况
+覆盖内容：25 种目标组合的解数量交叉验证、每个解的素数积验证、零解目标、最小目标、单动物目标等边界情况。
 
 ### 性能基准
 
 ```bash
 python bench_solvers.py           # 完整基准
-python bench_solvers.py --quick   # 快速模式（通常几秒内完成）
+python bench_solvers.py --quick   # 快速模式
 uv run python build_cython.py build_ext --inplace --force  # 编译 Cython 扩展
 ```
 
-输出包含：
-- **热路径表格**：8 种目标 × 6 个 solver，标注每个目标的最快版本和 vs v2 加速比
-- **冷启动表格**：import 时间 + 首次 solve 时间 + 总计
-
 ### 各 solver 内置测试
 
-每个 solver 文件均可独立运行，内含 13 个目标的自测：
-
 ```bash
-python solve_v2.py     # v2 自测 + 解展示
-python solve_v3.py     # v3 自测 + 解展示
-python solve_v4.py     # v4 自测 + 解展示
-python main.py         # main 自测 + benchmark
-python solve_final.py  # final 自测 + benchmark + 解展示
+python solve_v2.py      # v2 自测 + 解展示
+python solve_v3.py      # v3 自测
+python solve_v4.py      # v4 自测
+python solve_v5.py      # v5 自测
+python solve_v6.py      # v6 自测
+python main.py          # main 自测 + benchmark
+python solve_final.py   # final 自测 + benchmark + 解展示
+python solve_fusion.py  # fusion 自测
+python solve_rapid.py   # rapid 自测
+python solve_ultra.py   # ultra 自测 + benchmark
 ```

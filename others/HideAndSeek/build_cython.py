@@ -14,6 +14,7 @@ MODULES = [
     "solve_v3",
     "solve_v4",
     "solve_v5",
+    "solve_v6",
     "solve_final",
 ]
 
