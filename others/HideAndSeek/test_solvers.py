@@ -26,6 +26,7 @@ import main as mn
 import solve_final as sf
 import solve_fusion as fus
 import solve_rapid as rap
+import solve_tiny as tiny
 
 # ── Orientation tables for verification ───────────────────────────────────────
 # main.py's _ORIS is the canonical orientation list.
@@ -45,6 +46,7 @@ _SOLVER_ORI_TABLES = {
     'fusion': (fus._ORIS,   None,       'fusion'),
     'rapid':  (rap._ORIS,   None,       'rapid'),
     'ultra':  (ult._ORIS,   None,       'ultra'),
+    'tiny':   (tiny._ORIS,  None,       'ultra'),
 }
 
 # Cell data for main/final — need prime-encoded values for product verification
@@ -98,6 +100,37 @@ def _verify_solution(solver_name: str, sol: dict, target_int: int) -> bool:
     return prod == target_int
 
 
+# ── Physical solution identity (solver-independent canonical form) ────────────
+
+def _phys_table(name):
+    if name in ('v2', 'v3'):
+        M = v2 if name == 'v2' else v3
+        tab = [[sum(b << i for i, b in enumerate(o)) for o in sh]
+               for sh in M._ALL_ORIS]
+        return tab, False
+    if name in ('v4', 'v5'):
+        M = v4 if name == 'v4' else v5
+        return M._ALL_BMS, False
+    if name == 'v6':
+        return v6.ALL_BMS, False
+    M = {'main': mn, 'final': sf, 'fusion': fus, 'rapid': rap,
+         'ultra': ult, 'tiny': tiny}[name]
+    return M._ORIS, True
+
+
+def _physical_key(name, sol):
+    """Canonical tuple of 4 LSB-first quadrant masks (independent of the
+    solver's own orientation-index ordering / bit order)."""
+    bms, msb = _phys_table(name)
+    masks = [0, 0, 0, 0]
+    for si, qi, oi in sol['assignment']:
+        m = bms[si][oi]
+        if msb:
+            m = sum(1 << p for p in range(9) if (m >> (8 - p)) & 1)
+        masks[qi] = m
+    return tuple(masks)
+
+
 # ── Animal primes ─────────────────────────────────────────────────────────────
 
 E, L, Z, G, R = v3.Elephant, v3.Lion, v3.Zebra, v3.Gazelle, v3.Rhino
@@ -141,6 +174,14 @@ TEST_CASES: list[tuple[str, int, dict | None, int | None]] = [
     ("2R",  R**2, {'R':2}, None),
     ("4G",  G**4, {'G':4}, None),
 
+    # Regression: counts >= 5 (main.py base-5 digit-carry false positives)
+    ("5L",             L**5,            {'L':5},                     2),
+    ("1E 5L",          E*L**5,          {'E':1,'L':5},               3),
+    ("2E 5L 1G",       E**2*L**5*G,     {'E':2,'L':5,'G':1},         1),
+    ("6G",             G**6,            {'G':6},                     2),
+    ("2E 1Z 5G",       E**2*Z*G**5,     {'E':2,'Z':1,'G':5},         6),
+    ("1E 1Z 1G 5R",    E*Z*G*R**5,      {'E':1,'Z':1,'G':1,'R':5},   2),
+
     # Heavy
     ("2E 2L 2Z 2G 2R", E**2*L**2*Z**2*G**2*R**2, {'E':2,'L':2,'Z':2,'G':2,'R':2}, None),
     ("3E 2L 1Z 3G 1R", E**3*L**2*Z*G**3*R,       {'E':3,'L':2,'Z':1,'G':3,'R':1}, None),
@@ -158,6 +199,7 @@ SOLVERS = {
     'fusion': fus.solve,
     'rapid': rap.solve,
     'final': sf.solve,
+    'tiny': tiny.solve,
 }
 
 
@@ -198,8 +240,27 @@ def run_tests(verbose: bool = False) -> bool:
                     ok_verify = False
                     bad_verify.append(f"{name}[{i}]")
 
+        # Check 4: every solver returns the exact same physical solution set
+        ok_same = True
+        bad_same = []
+        ref_keys = set()
+        ref_solver = None
+        for name, sols in results.items():
+            keys = [_physical_key(name, sol) for sol in sols]
+            if len(keys) != len(set(keys)):
+                ok_same = False
+                bad_same.append(f"{name}:duplicate")
+            if ref_solver is None and name == 'v6':
+                ref_solver = 'v6'
+                ref_keys = set(keys)
+        for name, sols in results.items():
+            keys = {_physical_key(name, sol) for sol in sols}
+            if keys != ref_keys:
+                ok_same = False
+                bad_same.append(f"{name}:{len(keys)}vs{len(ref_keys)}")
+
         # Verdict
-        ok = ok_cross and ok_expected and ok_verify
+        ok = ok_cross and ok_expected and ok_verify and ok_same
         status = "PASS" if ok else "FAIL"
         if ok:
             passed += 1
@@ -212,6 +273,8 @@ def run_tests(verbose: bool = False) -> bool:
                 parts.append(f"expected {expected}")
             if not ok_verify:
                 parts.append(f"bad: {bad_verify[:5]}{'...' if len(bad_verify)>5 else ''}")
+            if not ok_same:
+                parts.append(f"set mismatch: {bad_same[:5]}")
             errors.append(f"  {desc}: {'; '.join(parts)}")
 
         if verbose or not ok:

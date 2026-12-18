@@ -35,6 +35,7 @@ import solve_final as sf
 import solve_fusion as fus
 import solve_rapid as rap
 import solve_ultra as ult
+import solve_tiny as tiny
 
 # ── Benchmark targets ─────────────────────────────────────────────────────────
 
@@ -63,6 +64,7 @@ SOLVERS = [
     ('fusion', fus.solve),
     ('rapid',  rap.solve),
     ('ultra',  ult.solve),
+    ('tiny',   tiny.solve),
     ('final', sf.solve),
 ]
 
@@ -177,11 +179,15 @@ def run_cold_bench(quick: bool = False):
         ('fusion','import solve_fusion',f'solve_fusion.solve({cold_target_json})'),
         ('rapid', 'import solve_rapid', f'solve_rapid.solve({cold_target_json})'),
         ('ultra', 'import solve_ultra', f'solve_ultra.solve({cold_target_json})'),
+        ('tiny',  'import solve_tiny',  f'solve_tiny.solve({cold_target_json})'),
         ('final', 'import solve_final', f'solve_final.solve({cold_target_json})'),
     ]
 
-    python = r"D:\exp\PicatEuler\others\HideAndSeek\.venv\Scripts\python.exe"
-    cwd    = r"D:\exp\PicatEuler\others\HideAndSeek"
+    import os
+    cwd = os.path.dirname(os.path.abspath(__file__))
+    python = sys.executable
+    if not os.path.exists(python):
+        python = "python"
 
     for label, imp, call in cases:
         times_import = []

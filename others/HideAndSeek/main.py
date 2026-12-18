@@ -152,7 +152,10 @@ def _precompute():
         counts.append(sc)
 
     # Pairwise combo tables (target-independent)
-    # key=(sa,sb), value=tuple of (oa, ob, swar_val, base5_val)
+    # key=(sa,sb), value=tuple of (oa, ob, swar_val, count_code)
+    # count_code = 5 counts packed in base 16 (4 bits each, counts 0..9).
+    # (The old base-5 code was NOT injective for a count >= 5: a half with
+    #  L=5 wrapped into the next digit and produced false positives.)
     # Q23: sa@Q2, sb@Q3;  Q01: sa@Q0, sb@Q1
     q23: dict[tuple[int, int], tuple] = {}
     q01: dict[tuple[int, int], tuple] = {}
@@ -171,12 +174,12 @@ def _precompute():
                     e = a2[1]+b3[1]; l = a2[2]+b3[2]; z = a2[3]+b3[3]
                     g = a2[4]+b3[4]; r = a2[5]+b3[5]
                     c23.append((oa, ob, _swar(e, l, z, g, r),
-                                e*625 + l*125 + z*25 + g*5 + r))
+                                (e << 16) | (l << 12) | (z << 8) | (g << 4) | r))
 
                     e = a0[1]+b1[1]; l = a0[2]+b1[2]; z = a0[3]+b1[3]
                     g = a0[4]+b1[4]; r = a0[5]+b1[5]
                     c01.append((oa, ob, _swar(e, l, z, g, r),
-                                e*625 + l*125 + z*25 + g*5 + r))
+                                (e << 16) | (l << 12) | (z << 8) | (g << 4) | r))
 
             q23[(sa, sb)] = tuple(c23)
             q01[(sa, sb)] = tuple(c01)
@@ -214,24 +217,27 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
 
     t = [0] * NUM_ANIMALS
     for ch, cnt in target.items():
-        t[ANIMAL_CHARS[ch]] = cnt
+        if cnt != int(cnt) or cnt < 0 or cnt > 9:
+            # 9 holes exist in total, so a count < 0 or > 9 is unsatisfiable.
+            return []
+        t[ANIMAL_CHARS[ch]] = int(cnt)
     t1, t2, t3, t4, t5 = t[1], t[2], t[3], t[4], t[5]
 
     ts = _swar_tgt(t1, t2, t3, t4, t5)
-    tb = t1*625 + t2*125 + t3*25 + t4*5 + t5
+    tb = (t1 << 16) | (t2 << 12) | (t3 << 8) | (t4 << 4) | t5
     gm = _GMASK
 
-    # Phase 1: hash tables for half-2 (Q2+Q3), keyed by base5 code
+    # Phase 1: hash tables for half-2 (Q2+Q3), keyed by nibble-packed counts
     h2t: dict[tuple[int, int], dict[int, list[tuple[int, int]]]] = {}
     for key, combos in _Q23.items():
         tbl: dict[int, list[tuple[int, int]]] = {}
-        for oa, ob, sw, b5 in combos:
+        for oa, ob, sw, code in combos:
             if (ts - sw) & gm != gm:
                 continue
-            if b5 in tbl:
-                tbl[b5].append((oa, ob))
+            if code in tbl:
+                tbl[code].append((oa, ob))
             else:
-                tbl[b5] = [(oa, ob)]
+                tbl[code] = [(oa, ob)]
         h2t[key] = tbl
 
     # Phase 2: probe half-1 (Q0+Q1) against half-2
@@ -247,10 +253,10 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
         if not h2:
             continue
         h2g = h2.get
-        for oa, ob, sw, b5 in _Q01[(s0, s1)]:
+        for oa, ob, sw, code in _Q01[(s0, s1)]:
             if (ts - sw) & gm != gm:
                 continue
-            ms = h2g(tb - b5)
+            ms = h2g(tb - code)
             if ms is not None:
                 m0 = oris[s0][oa]; m1 = oris[s1][ob]
                 for o2, o3 in ms:

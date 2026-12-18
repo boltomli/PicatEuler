@@ -196,7 +196,11 @@ _h23_cache_val: dict | None = None
 
 # ── Full solution cache ───────────────────────────────────────────────────────
 # Repeated calls with the same target avoid ALL computation (Phase 1 + Phase 2).
+# Bounded so adversarial/streaming targets cannot grow memory without limit.
+# Returned list is a shallow copy, but the inner solution dicts are shared:
+# callers must treat the result as read-only.
 
+_SOLN_CACHE_MAX = 4096
 _soln_cache: dict[int, list[dict]] = {}
 
 
@@ -282,7 +286,9 @@ def solve(target: dict[str, int] | None = None) -> list[dict]:
                             (s2, 2, o2), (s3, 3, o3),
                         ]})
 
-    # Cache full result for this target
+    # Cache full result for this target (bounded).
+    if len(_soln_cache) >= _SOLN_CACHE_MAX:
+        _soln_cache.clear()
     _soln_cache[tgt] = solutions
     return list(solutions)
 

@@ -1117,14 +1117,21 @@ def _unpack(p):
     o3=p&7; o2=(p>>3)&7; s2=(p>>6)&3; o1=(p>>9)&7
     s1=(p>>12)&3; o0=(p>>15)&7; s0=(p>>18)&3; s3=6-s0-s1-s2
     return {'assignment':((s0,0,o0),(s1,1,o1),(s2,2,o2),(s3,3,o3))}
+# Result cache: first call for a target unpacks + caches; repeats are O(1).
+_CACHE={}
 def solve(target=None):
     if target is None:
-        raw=_SOLUTIONS.get(DEFAULT_TARGET,_empty)
+        tgt=DEFAULT_TARGET
     else:
         tgt=1
-        for ch,cnt in target.items(): tgt*=_PRIMES[_CHAR[ch]]**cnt
-        raw=_SOLUTIONS.get(tgt,_empty)
-    return [_unpack(p) for p in raw]
+        for ch,cnt in target.items():
+            if cnt<0 or cnt>9: return []
+            tgt*=_PRIMES[_CHAR[ch]]**cnt
+    res=_CACHE.get(tgt)
+    if res is None:
+        res=[_unpack(p) for p in _SOLUTIONS.get(tgt,_empty)]
+        _CACHE[tgt]=res
+    return list(res)
 if __name__=='__main__':
     import time; print(f'Keys:{len(_SOLUTIONS)}')
     for tg in [None,{'E':2,'L':2,'Z':1,'G':2,'R':1}]:

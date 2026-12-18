@@ -26,7 +26,7 @@ Algorithm (same as v4, with micro-optimizations)
 
   [solve(target)]
   Same pruning as v4: Q0→Q1→Q2 divisibility + O(1) Q3 lookup.
-  Output is tuple-based for minimal allocation.
+  Returns the same dict-of-assignment format as v2/v3/v4.
 """
 
 from collections import Counter, defaultdict
@@ -184,7 +184,7 @@ _ALL_ORDERS = [
     for order in permutations(range(4))
 ]
 
-# ── Solver (returns lightweight tuples) ───────────────────────────────────────
+# ── Solver ────────────────────────────────────────────────────────────────────
 
 def solve(target: dict[str, int] | None = None) -> list[dict]:
     """Solve the Hide and Seek puzzle.
