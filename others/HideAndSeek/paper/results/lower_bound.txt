@@ -1,0 +1,46 @@
+==============================================================================
+  Hot-path latency vs. measured CPython call floor  (best of 5, 100000 iters)
+==============================================================================
+  noop()                                                        0.086 us
+  arg_noop(target)                                              0.094 us
+  arg_ret_const(target) [floor: call+arg+return]                0.085 us
+  arg_ret_copy(target) [floor + list copy]                      0.157 us
+  dict.get(97020) via wrapper                                   0.115 us
+  dict.get + list copy (full cached-table API floor)            0.170 us
+  dict_to_product(target) only                                  0.725 us
+  tiny.solve(None) [default, cached]                            0.305 us
+  tiny.solve(target) [custom, cached]                           1.236 us
+  ultra.solve(None) [default, cached]                           0.253 us
+  ultra.solve(target) [custom, cached]                          1.156 us
+  final.solve(None) [default, cached]                           0.217 us
+  final.solve(target) [custom, cached]                          0.725 us
+
+  tiny default     0.305 us =  3.6x call floor,  1.8x cached-table floor
+  ultra default    0.253 us =  3.0x call floor,  1.5x cached-table floor
+  final default    0.217 us =  2.5x call floor,  1.3x cached-table floor
+  tiny custom      1.236 us = 14.5x call floor,  7.3x cached-table floor
+  ultra custom     1.156 us = 13.5x call floor,  6.8x cached-table floor
+  final custom     0.725 us =  8.5x call floor,  4.3x cached-table floor
+
+==============================================================================
+  Space lower bound
+==============================================================================
+  reachable targets (distinct count vectors): 1103
+  v6._ALL_SOLUTIONS keys:   1103  -> minimal (True)
+  ultra._SOLUTIONS keys:    1103  -> minimal (True)
+  information lower bound:  log2(1103) = 10.11 bits to identify one target class
+  total packed solution ints across all keys: 12288 = 12288 placements
+
+==============================================================================
+  Cold start (import + first custom-target solve), median of 15 fresh processes
+==============================================================================
+  empty module import (floor)    import  1.111 ms
+  tiny                           import  1.130 ms  + first solve  0.337 ms  = total  1.506 ms
+  rapid                          import  2.543 ms  + first solve  0.207 ms  = total  2.732 ms
+  ultra                          import  2.740 ms  + first solve  0.031 ms  = total  2.774 ms
+  v6                             import  9.943 ms  + first solve  0.029 ms  = total  9.967 ms
+  final                          import  3.021 ms  + first solve  0.155 ms  = total  3.193 ms
+
+  Note: the empty-module line is the hard CPython import floor on
+  this machine; tiny imports in ~the same time and does one MITM pass.
+

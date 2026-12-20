@@ -1,0 +1,11 @@
+# Local build artifacts and official paper.edu.cn template files: not redistributed
+main.pdf
+paper_edu/main.pdf
+paper_edu/csoarticle.cls
+paper_edu/cso-gbk.def
+paper_edu/cso-utf8.def
+paper_edu/csologo.eps
+paper_edu/csologo.pdf
+*.aux
+*.log
+*.out

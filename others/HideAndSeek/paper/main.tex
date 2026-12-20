@@ -1,0 +1,782 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{csquotes}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage[colorlinks=true,linkcolor=blue!55!black,citecolor=blue!55!black,urlcolor=blue!55!black]{hyperref}
+\usepackage{url}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{corollary}{Corollary}
+\newtheorem{proposition}{Proposition}
+\newtheorem{definition}{Definition}
+\newtheorem{remark}{Remark}
+\theoremstyle{definition}
+\newtheorem{example}{Example}
+
+\setlength{\parskip}{0.25em}
+\setlength{\parindent}{1.2em}
+\emergencystretch=2em
+
+\title{\textbf{Prime-Product Lifting for Multiset-Target\\ Meet-in-the-Middle Search:\\ Exactness, Ablations, and Limits}}
+\author{Song Li\\[2pt]
+\small Independent Researcher\\[3pt]
+\small Homepage: \href{https://github.com/boltomli}{github.com/boltomli}\\[2pt]
+\small ORCID: \href{https://orcid.org/0009-0001-2286-7524}{0009-0001-2286-7524}}
+\date{19 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+A multiset-target placement problem asks for configurations whose visible-type count vector equals a query vector. We follow this representation through three stages: introduction, optimization of meet-in-the-middle (MITM) search, and consequences for understanding and implementation. The representation is the prime-product lift $\varphi(\mathbf c)=\prod_i p_i^{c_i}$. Unique factorization makes $\varphi$ an injective monoid homomorphism and order embedding: a partial placement is feasible exactly when its product divides the target product, and the residual vector is the exact quotient. We prove these facts and use them to optimize the MITM join: precompute partial products, filter right configurations by divisibility before insertion and left configurations before probing, and read the residual key directly from the quotient. One code serves as feasibility certificate and hash key, and its quotient as complement; the core implementation needs no field layout, guard bits, or borrow bookkeeping. On a four-piece stencil-placement instance (12{,}288 placements, 1{,}103 reachable targets), exhaustive checks on every target agree with two alternative exact encodings, and a tuple encoding agrees on a 39-target sample. For uncached queries, prime-product MITM has a median latency of 80.8 $\mu$s, versus 98.0 for hand-optimized guard-bit (SWAR) packing, 158.2 for unfiltered base-32 packing, and 750.3 for tuples (paired median ratios 1.22$\times$, 1.94$\times$, 9.06$\times$). A structural decomposition separates integer packing, early filtering, and key width. Limits are explicit: cached floors, cold start, and the 1{,}103-key bound are representation-independent; removing prime products preserves exactness and MITM structure. Prime-factorization multiset keys are classical; we contribute the filter-and-join formulation, full verification, and an ablation separating constant-factor gains from lower-bound necessity.
+\end{abstract}
+
+\noindent\textbf{Keywords:} meet-in-the-middle; prime-product encoding; unique factorization; multiset constraints; exact cover; placement puzzles; lower-bound analysis; reproducibility.
+
+\section{Introduction}
+\label{sec:intro}
+
+Many combinatorial search problems require not a single item but a \emph{multiset}: choose a configuration of pieces, actions, or resources so that the numbers of several types match a prescribed target vector. Examples include puzzle placement, pattern matching, multi-constraint resource allocation, and exact-sum problems over several dimensions. When a configuration decomposes into two halves, meet-in-the-middle (MITM) search enumerates each half and joins compatible pairs through a hash table. The join is simple when the constraint is a scalar sum: the required complement is a subtraction. For a vector of counts, however, one must decide how to represent a partial multiset, how to test whether it can be extended to the target, and how to compute the residual key.
+
+This paper isolates one representation choice, the \emph{prime-product lift},
+\begin{equation}
+  \varphi:\mathbb N^m\longrightarrow \mathbb Z_{>0},\qquad
+  \varphi(c_0,\ldots,c_{m-1})=\prod_{i=0}^{m-1}p_i^{c_i},
+  \label{eq:phi}
+\end{equation}
+where $p_0,p_1,\ldots$ are the primes $2,3,5,\ldots$. Under this map, adding count vectors becomes multiplying integers, componentwise comparison becomes divisibility, and subtraction becomes exact integer division. The representation is not new in isolation: prime factorizations have been used to encode finite multisets and anagram histograms for decades. Our subject is what this representation does inside a meet-in-the-middle search. We follow it through three stages.
+
+\emph{Stage 1: introduction.} We define the lift and establish the exact identities it provides. Unique factorization turns feasibility of a partial placement into a divisibility test and turns the residual vector into a quotient. Nothing is approximated and no vector has to be decoded at query time.
+
+\emph{Stage 2: optimization.} We use those identities as rules for the join: precompute each half's product once, discard infeasible right configurations before table insertion, discard infeasible left configurations before probing, and use the quotient directly as the complementary hash key. We prove the resulting filter-and-join algorithm correct, then measure how much this representation buys against exact packed-integer and tuple alternatives on a fully enumerated instance.
+
+\emph{Stage 3: understanding and implementation.} We examine what the representation asks a person to hold in mind. One integer form serves as the partial code, the feasibility certificate, and the hash key, and its quotient serves as the complementary key. A prime-product join therefore needs no field-width choice, guard-bit mask, or borrow rule. We make this concrete with a minimal implementation core and a comparison of what each encoding must maintain. These are design-level claims about explanation and code, not measurements from a human-subjects study; Section~\ref{sec:human} states their basis and their limits.
+
+Three questions organize the paper, one per stage:
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt]
+  \item \emph{Introduction:} what exact algebraic guarantees does the lift give for feasibility, ordering, and residual computation?
+  \item \emph{Optimization:} how do those guarantees change the MITM join, and how much do they buy relative to exact packed and tuple encodings?
+  \item \emph{Understanding and implementation:} what does the representation let an implementer avoid holding in mind, and where does that simplicity stop?
+\end{enumerate}
+We answer these questions in order, then delimit the claim with complete verification, lower-bound analysis, and a prior-art search.
+
+\paragraph{Contributions.}
+Our answers are as follows.
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt]
+  \item \textbf{Formal model and exact lift.} We formulate multiset-target block placement as a query problem over count vectors and prove that the prime-product lift is an injective monoid homomorphism whose divisibility order is exactly the componentwise order on counts (Lemmas~\ref{lem:monoid} and~\ref{lem:order}). Consequently, $T\bmod P=0$ is an exact feasibility test for a partial placement and $T/P$ is the exact residual key, with no decoding step.
+  \item \textbf{Optimized filter-and-join algorithm.} We give the prime-product MITM algorithm (Algorithm~\ref{alg:ppm}), prove soundness and completeness (Theorem~\ref{thm:correct}), and state the four optimization rules that the algebra licenses: precompute products, filter right inserts, filter left probes, and reuse the quotient as the lookup key. Its expected time and space are linear in the number of half-configurations, not in the full Cartesian product of configurations.
+  \item \textbf{Transparency and implementation simplicity.} We make explicit what follows from using one representation throughout: partial codes, feasibility certificates, hash keys, and residual complements are values of the same map, so the core join needs no field layout, guard bits, or borrow bookkeeping. A minimal core and a side-by-side comparison of the encodings show what a reader and implementer must verify. These are design-level advantages supported by the code and its invariants, not a controlled study of programmer productivity.
+  \item \textbf{Complete verification, ablation, and limits.} On an instance with 12{,}288 legal placements and 1{,}103 reachable targets, we verify exactness on all reachable targets and compare prime products with packed base-32, guard-bit (SWAR) packed base-64, and tuple keys using identical placement tables. In uncached queries, the strongest alternative has a paired median ratio of 1.22$\times$ relative to prime products, and unfiltered packed encoding is 1.94$\times$. A structural analysis separates integer packing, filter selectivity, and key width. We then separate four notions commonly conflated under \enquote{lower bound}: table size, cached-API overhead, cold-start import cost, and uncached MITM work. Prime products are not required by any of the first three; alternatives for the fourth are exact and share the MITM structure. The lift is an optimization and a conceptual simplification, not a feasibility or lower-bound prerequisite.
+  \item \textbf{Prior-art position.} A targeted search (Appendix~\ref{app:search}) finds the prime-product multiset key in anagram indexing and exact-cover algorithms in puzzle solving, but no paper that combines divisibility-filtered MITM with multiset-target placement. We claim no priority for the encoding itself.
+\end{enumerate}
+
+Section~\ref{sec:model} defines the model and the evaluation instance. Section~\ref{sec:lift} introduces the prime product (stage one); Section~\ref{sec:algorithm} turns its identities into an optimized join (stage two); Section~\ref{sec:human} examines understanding and implementation (stage three). Section~\ref{sec:ablation} verifies and benchmarks the optimization and delimits its role in performance limits; Section~\ref{sec:related} positions the work relative to prior art; Sections~\ref{sec:threats} and~\ref{sec:conclusion} discuss limitations and conclusions.
+
+\section{Problem Model and Evaluation Instance}
+\label{sec:model}
+
+The first step is to state the objects being encoded and the instance on which the encoding will be tested.
+
+\subsection{Count vectors and placement systems}
+Let $m\ge 1$ be the number of constrained types. A \emph{count vector} is $\mathbf c=(c_0,\ldots,c_{m-1})\in\mathbb N^m$ with $\mathbb N=\{0,1,2,\ldots\}$, and $\mathbf 0$ denotes the all-zero vector. We write $\mathbf a\le\mathbf t$ when $a_i\le t_i$ for every $i$, and use componentwise addition.
+
+\begin{definition}[Multiset-target block placement]
+\label{def:mtpp}
+A placement instance consists of a finite set $\mathcal O$ of blocks, a finite set $\mathcal T$ of tiles with an injection constraint on tile use, and, for each block $q$ and legal tile--orientation configuration $x_q$, a feature vector $f(x_q)\in\mathbb N^m$ recording how many visible cells of each type the configuration exposes. A legal placement is a tuple $x$ of configurations, one per block, satisfying the tile-use constraint. Its feature vector is the sum $f(x)=\sum_q f(x_q)$. For a target $\mathbf t\in\mathbb N^m$, the query returns
+\[
+  \mathcal S(\mathbf t)=\{x:\ x\text{ is legal and }f(x)=\mathbf t\}.
+\]
+\end{definition}
+
+A feature type whose only purpose is to record an exposed empty cell can be omitted from the constrained vector (equivalently, empty cells are assigned weight $1$ and do not affect any count). This is appropriate when empty cells are allowed and the target only constrains the nonempty types, as in our instance.
+
+\subsection{Instance used for evaluation}
+\label{sec:instance}
+The evaluation instance is a four-piece stencil puzzle reconstructed from a commercial one-player game, SmartGames' \emph{Hide \& Seek Safari} (packaged as \emph{Safari Hide \& Seek}; SKU SG 101, 2005, designed by Raf Peeters) \cite{smartgamesSafari2005,peetersHideSeek}. The commercial puzzle uses four cutout stencil pieces on a $6\times 6$ animal board; the designer's notes report 3,072 placements and 48 challenges, and the archived packaging lists one player and ages 7--99 \cite{peetersHideSeek,smartgamesSafari2005}. The artifact's rotation-only reconstruction reproduces that configuration: orientation counts $4,2,4,4$, hence $24\times128=3{,}072$ placements, and the target $\mathrm{G}^5$ with a single solution. To enlarge the query set, the evaluation instance used in this paper adds reflections: the dihedral orbits then have sizes $8,2,4,8$, giving $24\times512=12{,}288$ legal placements and the default target $(3,1,1,2,1)$ with 13 solutions. The extension is deliberate; it is not a claim about the commercial challenge set.
+
+A $6\times 6$ board is divided into four $3\times 3$ quadrants. Five exposed animal types are tracked, with mnemonic letters E, L, Z, G, R, plus empty cells. Four $3\times 3$ stencil pieces have $3,2,2,2$ openings; rotations and reflections generate $8,2,4,8$ distinct opening masks, respectively, with trivial intersection between the four shape orbits (22 distinct masks in total). A legal placement assigns the four pieces bijectively to the four quadrants and chooses one of the orientations of each piece, giving $4!\times(8\cdot2\cdot4\cdot8)=24\times512=12{,}288$ legal placements. Table~\ref{tab:instance} summarizes the source, the extension, and the independently verified facts used in the paper.
+
+\paragraph{Provenance.} The author encountered the game around 2010, later used it as an interview problem, and wrote the first Python solver in 2016; the prime-product encoding was an independent implementation choice made before the prior-art search. This is origin history, not a priority claim.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Evaluation instance and independently verified facts. The commercial source figures are from the game references \cite{smartgamesSafari2005,peetersHideSeek}; the remaining counts come from the public artifact described in Section~\ref{sec:case} and its independent verifier, not from any one solver's internal tables.}
+\label{tab:instance}
+\begin{tabular}{@{}p{0.43\linewidth}p{0.47\linewidth}@{}}
+\toprule
+Item & Value \\
+\midrule
+Commercial source & SmartGames \emph{Safari Hide \& Seek}, SG 101 (2005); four tiles, 3{,}072 rotation-only placements, 48 challenges, one player \cite{smartgamesSafari2005,peetersHideSeek} \\
+Evaluation extension & reflections added: $24\times(8\cdot2\cdot4\cdot8)=12{,}288$ legal placements; 1{,}103 reachable targets \\
+Constrained types & $m=5$: E, L, Z, G, R; primes $2,3,5,7,11$; empty cell has weight $1$ \\
+Board and pieces & $6\times6$ board in four $3\times3$ quadrants; four $3\times3$ pieces \\
+Openings per piece & $3,2,2,2$ (total 9 per placement) \\
+Distinct orientations (D4 orbits) & $8,2,4,8$; 22 masks; orbits pairwise disjoint \\
+Legal placements & $24\times512=12{,}288$ \\
+Reachable target vectors & $1{,}103$ distinct count vectors \\
+Default target and code & $(3,1,1,2,1)$; $T=2^3\cdot3\cdot5\cdot7^2\cdot11=64{,}680$ \\
+Default-target solutions & 13; quadrant allocation multiplicities $2,8,3$ \\
+Solution counts across targets & 122 targets have a unique solution; maximum is 78 \\
+Visible animals over all placements & minimum 3; maximum 9; histogram in Appendix~\ref{app:verify} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The default target is $\mathbf t=(3,1,1,2,1)$, which requires eight animals. Because every placement exposes exactly nine cells, every default-target solution exposes exactly one empty cell; this is forced, not statistical. These facts are verified in Appendix~\ref{app:verify} by an independent enumeration that does not use prime products.
+
+\section{Introducing the Prime Product}
+\label{sec:lift}
+
+This is stage one of the thread: we introduce the prime-product representation and record exactly which operations on count vectors it preserves.
+
+Fix the first $m$ primes $p_0=2,p_1=3,\ldots$ and define $\varphi$ by \eqref{eq:phi}. Let $P_m=\prod_{i<m}p_i^{\mathbb N}$ be the set of positive integers whose prime factors all lie in $\{p_0,\ldots,p_{m-1}\}$.
+
+\begin{lemma}[Monoid homomorphism and injectivity]
+\label{lem:monoid}
+For all $\mathbf a,\mathbf b\in\mathbb N^m$, $\varphi(\mathbf a+\mathbf b)=\varphi(\mathbf a)\varphi(\mathbf b)$. The map $\varphi$ is injective, and its image is exactly $P_m$; hence it is an isomorphism of monoids from $(\mathbb N^m,+,\mathbf 0)$ onto $(P_m,\times,1)$.
+\end{lemma}
+\begin{proof}
+The homomorphism identity follows from $p_i^{a_i+b_i}=p_i^{a_i}p_i^{b_i}$. If $\varphi(\mathbf a)=\varphi(\mathbf b)$, then for each $i$ the exponent of $p_i$ in the unique prime factorization of the common integer is both $a_i$ and $b_i$, so $\mathbf a=\mathbf b$. Conversely, any $P_m$-smooth positive integer has a unique factorization $\prod_i p_i^{c_i}$, which is $\varphi(\mathbf c)$ for a unique $\mathbf c\in\mathbb N^m$.
+\end{proof}
+
+\begin{lemma}[Order embedding]
+\label{lem:order}
+For all $\mathbf a,\mathbf t\in\mathbb N^m$,
+\[
+  \mathbf a\le\mathbf t
+  \iff \varphi(\mathbf a)\mid\varphi(\mathbf t)
+  \iff T\bmod \varphi(\mathbf a)=0,
+\]
+where $T=\varphi(\mathbf t)$. When these conditions hold,
+\[
+  \frac{\varphi(\mathbf t)}{\varphi(\mathbf a)}
+  =\prod_i p_i^{t_i-a_i}
+  =\varphi(\mathbf t-\mathbf a).
+\]
+\end{lemma}
+\begin{proof}
+By unique factorization, $v_{p_i}(\varphi(\mathbf a))=a_i$ and $v_{p_i}(T)=t_i$. An integer divides another exactly when every prime valuation of the first is at most that of the second, so $\varphi(\mathbf a)\mid T$ is equivalent to $a_i\le t_i$ for all $i$. The quotient formula is immediate from the exponent laws.
+\end{proof}
+
+\begin{corollary}[Exact filter and exact residual]
+\label{cor:exact}
+Let $\mathbf t$ be a target with code $T=\varphi(\mathbf t)$, and let $\mathbf a$ be the count vector of a partial placement. Then $\varphi(\mathbf a)\mid T$ holds if and only if the partial counts can be extended to $\mathbf t$ (there is no false positive or false negative). For every feasible partial placement, $T/\varphi(\mathbf a)$ is the code of the unique residual vector $\mathbf t-\mathbf a$, so it can be used directly as a hash key without decoding.
+\end{corollary}
+
+\paragraph{Worked micro-example.}
+For the default target $T=64{,}680$, suppose a partial configuration exposes two E's and one L, with code $P=2^2\cdot3=12$. Since $12\mid 64{,}680$, the partial placement passes the filter, and the quotient is $64{,}680/12=5{,}390=2\cdot5\cdot7^2\cdot11$, which is exactly the code of the residual counts $(1,0,1,2,1)$. No vector decoding or field-by-field comparison is needed at query time.
+
+These are the facts the optimization uses. Section~\ref{sec:algorithm} turns them into rules for the MITM join. Section~\ref{sec:human} then compares the prime-product representation with positional encodings and states what each alternative demands of an implementer.
+
+\section{Optimizing the Meet-in-the-Middle Join}
+\label{sec:algorithm}
+
+This is stage two: the identities of Section~\ref{sec:lift} become rules for the join. Four optimizations follow without changing the MITM decomposition: (i) precompute each half-configuration's product once; (ii) insert a right configuration only when its product divides the target; (iii) probe a left configuration only when its product divides the target, and use the quotient $T/P_\ell$ as the required right key; and (iv) defer deduplication to emitted placements, since the feasibility tests already reject impossible halves. We state the resulting procedure, prove it correct, and then bound its cost.
+
+\subsection{Precomputation and query procedure}
+Split the blocks into a left half $L$ and a right half $R$. For every legal left half-configuration $\ell$, let $\mathbf a_\ell$ be its count vector and $P_\ell=\varphi(\mathbf a_\ell)$. For every legal right half-configuration $r$, let $\mathbf b_r$ and $P_r=\varphi(\mathbf b_r)$. In a block placement with tile-use constraints, not every left configuration is compatible with every right configuration: the tile sets used by the two halves must be disjoint. The implementation groups right configurations by a compatibility class (here, the ordered pair of shapes assigned to the two right quadrants) and stores one hash table per class. For a left configuration in a given class, only the matching right table is queried.
+
+Algorithm~\ref{alg:ppm} states the query procedure. The first loop builds the right-half hash table for target $T$: a right configuration is inserted only if $P_r\mid T$. The second loop scans the compatible left configurations; a left configuration is considered only if $P_\ell\mid T$, and the complement key is computed as $T/P_\ell$. Matches are emitted and deduplicated by a physical-mask signature, because different labeled assignments could in principle represent the same exposed cells if two shapes shared an orientation mask. In the evaluation instance the four mask orbits are disjoint, so this deduplication is a safety net rather than an active filter.
+
+\begin{algorithm}[t]
+\caption{Prime-product MITM query for a multiset target $\mathbf t$ with code $T=\varphi(\mathbf t)$}
+\label{alg:ppm}
+\begin{algorithmic}[1]
+\Require precomputed left lists $\mathcal L_c$ for each compatibility class $c$; precomputed right lists $\mathcal R_c$ of pairs $(\mathbf b_r,P_r)$
+\Ensure all legal placements $x$ with $f(x)=\mathbf t$, without physical duplicates
+\State $H\gets$ empty map from compatibility class $c$ to a hash table
+\ForAll{compatibility classes $c$}
+  \State $D_c\gets$ empty hash table \Comment{right-half table for this class}
+  \ForAll{$r\in\mathcal R_c$}
+    \If{$T\bmod P_r=0$}
+      \State insert $r$ into bucket $D_c[P_r]$ \Comment{exact feasibility filter}
+    \EndIf
+  \EndFor
+  \If{$D_c$ is nonempty} $H[c]\gets D_c$ \EndIf
+\EndFor
+\State $\mathit{seen}\gets\emptyset$;\quad $\mathit{out}\gets[]$
+\ForAll{compatibility classes $c$ with $H[c]$ defined}
+  \ForAll{$\ell\in\mathcal L_c$}
+    \If{$T\bmod P_\ell=0$}
+      \State $K\gets T/P_\ell$ \Comment{exact residual code}
+      \If{$K\in H[c]$}
+        \ForAll{$r\in H[c][K]$}
+          \State $\sigma\gets$ physical-mask signature of $(\ell,r)$
+          \If{$\sigma\notin\mathit{seen}$}
+            \State add $\sigma$ to $\mathit{seen}$; append $(\ell,r)$ to $\mathit{out}$
+          \EndIf
+        \EndFor
+      \EndIf
+    \EndIf
+  \EndFor
+\EndFor
+\State \Return $\mathit{out}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Correctness}
+\begin{theorem}[Soundness and completeness]
+\label{thm:correct}
+For every target $\mathbf t\in\mathbb N^m$, Algorithm~\ref{alg:ppm} terminates and returns exactly the set of legal placements $x$ with $f(x)=\mathbf t$, with no spurious placement and no missing physical placement.
+\end{theorem}
+\begin{proof}
+Let $x=(\ell,r)$ be a legal placement in compatibility class $c$, with half-vectors $\mathbf a_\ell$ and $\mathbf b_r$, so $f(x)=\mathbf a_\ell+\mathbf b_r$. Write $P_\ell=\varphi(\mathbf a_\ell)$, $P_r=\varphi(\mathbf b_r)$, and $T=\varphi(\mathbf t)$.
+
+\emph{Soundness.} Suppose the algorithm emits $(\ell,r)$ for a class $c$. Then $T\bmod P_\ell=0$, $K=T/P_\ell$, and $r$ was inserted into $H[c][K]$, so $P_r=K$ and $T=P_\ell P_r$. By Lemma~\ref{lem:monoid}, $P_\ell P_r=\varphi(\mathbf a_\ell+\mathbf b_r)$, and injectivity gives $\mathbf a_\ell+\mathbf b_r=\mathbf t$. Thus $f(x)=\mathbf t$. The deduplication step removes only repeated signatures of the same physical placement, so it cannot introduce a non-solution.
+
+\emph{Completeness.} Let $x=(\ell,r)$ be any legal placement with $f(x)=\mathbf t$. Then $\mathbf a_\ell\le\mathbf t$ and $\mathbf b_r\le\mathbf t$. By Lemma~\ref{lem:order}, $P_r\mid T$, so $r$ is inserted into $D_c[P_r]$. Also $P_\ell\mid T$, so the left loop visits $\ell$ and computes $K=T/P_\ell=P_r$ by Lemma~\ref{lem:order} and the equation $P_\ell P_r=T$. Hence $r\in H[c][K]$, and the pair is considered for emission. Its physical signature is either new, in which case the physical placement is emitted, or already present, in which case an identical physical placement was emitted earlier. Therefore every distinct physical solution appears in the output. Termination is immediate because all loops range over finite precomputed sets.
+\end{proof}
+
+\subsection{Complexity}
+Let $N_R=\sum_c|\mathcal R_c|$ be the total number of right half-configurations and $N_L=\sum_c|\mathcal L_c|$ the total number of left half-configurations. Phase~1 performs one divisibility test per right configuration and at most $N_R$ dictionary insertions. Phase~2 performs one divisibility test per left configuration and at most $N_L$ dictionary lookups. Under the word-RAM model with fixed $m$ and word-sized keys, each arithmetic or hash operation is $O(1)$; with expected $O(1)$ hash operations, the query time is $O(N_L+N_R+|\text{output}|)$ expected, and the dominant auxiliary space is $O(N_R)$ table entries ($O(N_R m)$ components for tuple keys) for the right tables (plus output and seen set). The prime products in the evaluation instance are at most 26 bits on reachable targets, so each multiplication, modulo, and division operates on a single machine-scale limb in CPython. The precomputation of orientation masks and per-quadrant products is target-independent. Without MITM, one would test each of the $N_{\mathrm{full}}$ legal placements cell by cell, costing $O(N_{\mathrm{full}}\cdot h)$ for $h$ holes. In the evaluation instance, $N_R=N_L=336$ half-configurations cover all four-tile placements ($N_{\mathrm{full}}=12{,}288$), a reduction of the per-query candidate set by more than an order of magnitude before any arithmetic savings. More generally, if $m$ varies or keys exceed one machine word, every variant pays a per-candidate arithmetic cost $A(m,B)$ on $m$-component or $B$-bit keys ($O(m)$ for tuple construction, hashing, and comparison; big-integer cost for packed or prime keys), giving $O((N_L+N_R)A(m,B)+|\text{output}|)$ expected time. Packed and tuple alternatives share the MITM structure and, for fixed $m$ and word-sized keys, the same $O(N_L+N_R)$ complexity; their difference from prime products is in constant-factor filter cost, key size, and implementation detail, not in the number of half-configurations scanned.
+
+\section{Understanding and Implementation}
+\label{sec:human}
+
+This is stage three of the thread. The question here is not whether the join can be coded with prime products---Section~\ref{sec:algorithm} has already done that---but what the representation lets a reader and an implementer avoid holding in mind. The observations below are design-level. They are supported by Algorithm~\ref{alg:ppm}, the structure of the artifact's reference solver, and the explicit comparison in Table~\ref{tab:human}; they are not measurements from a controlled study of comprehension or programmer productivity. We also delimit what the representation leaves hand-computable (Section~\ref{sec:hand}).
+
+\subsection{One representation, three roles}
+In the prime-product join, the target $T$, every partial product $P$, and every residual key $K$ are values of the same map $\varphi$. Feasibility is the statement $T\bmod P=0$; the residual is $T/P$; a match is the equality of one partial product with that quotient. Each quantity is a single integer of the same form: the partial product is both feasibility certificate and hash key, and its quotient is the complementary key. The explanation and the program follow the same four steps---convert the target, multiply the visible cells of a half, test divisibility, divide and compare---and no value has to be translated between representations along the way.
+
+This is a narrower burden than it may first appear. A positional or packed encoding can certainly be used exactly, but its join must also explain which bits belong to which field, how a borrow propagates between fields, or how a guard bit detects it. A tuple encoding avoids bit layout, but its residual is an ordinary vector difference: a coordinate may become negative, and correctness relies on the fact that no right-half key with a negative coordinate exists. The prime-product formulation has one invariant, $P\mid T$, and unique factorization connects it directly to the exponent inequalities of Lemma~\ref{lem:order}. A rejected partial has a concrete witness---some prime exponent in $P$ exceeds the corresponding exponent in $T$---and an accepted partial yields the exact residual without decoding.
+
+The point is not that one representation is the only one that can be proved correct. It is that the prime-product version keeps the proof object and the runtime object identical. The same representation supplies the integer inserted into the hash table, the partial tested with the modulus operator, and the quotient used as the lookup key.
+
+\subsection{A minimal implementation core}
+The reference implementation is the \texttt{solve\_final.py} solver of the public artifact \cite{li2026hideandseek}. It follows Algorithm~\ref{alg:ppm} with nested grouping by the first right shape, so whole orientation groups can be skipped; around the loop it adds a target parser, a phase cache, and a full-result cache, and it performs the output deduplication specified in Algorithm~\ref{alg:ppm}. Those additions are engineering refinements around the join; they do not change its encoding. Omitting compatibility classes, deduplication, and caches, the filtering core in Python is short enough to read in one sitting:
+\begin{verbatim}
+def join(T, right, left):
+    table = {}
+    for P, item in right:
+        if T % P == 0:
+            table.setdefault(P, []).append(item)
+    out = []
+    for P, item in left:
+        if T % P == 0:
+            out.extend(table.get(T // P, ()))
+    return out
+\end{verbatim}
+Here \texttt{right} and \texttt{left} are lists of pairs (partial product, placement record), and \texttt{T} is the target code. The first loop applies the exact filter before allocating a hash-table slot; the second applies the same filter before a lookup and uses the quotient directly as the required right-half key. The packed alternatives replace the divisibility tests and quotient with field arithmetic: base-32 packing relies on a borrow-free residual and its width condition, while guard-bit packing adds an offset, subtraction, mask, and comparison. The full prime solver adds the problem-specific compatibility grouping and output deduplication described above; these are visible in Algorithm~\ref{alg:ppm} and are independent of the choice between prime, packed, and tuple keys.
+
+\subsection{What each encoding asks the implementer to maintain}
+Table~\ref{tab:human} restates the four encodings from the viewpoint of a person writing or reviewing the join. The column that matters most is not the length of the formula but the number of separate facts that must be kept true for exactness.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{What each encoding requires an implementer to keep correct. The failure modes are those a reviewer should test; the prime row's overflow caveat disappears in arbitrary-precision arithmetic.}
+\label{tab:human}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.18\linewidth}>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.25\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Encoding & Filter and residual & What must be maintained & Failure mode \\
+\midrule
+prime & $T\bmod P=0$; $T/P$ & type-to-prime table; partial code is certificate and key; quotient is complement & fixed-width overflow (not reached here: maximum 26 bits) \\
+packed32 & none; $T-P$ (exact only under the width condition) & five field positions; base $32>2\cdot 9$, so a borrow cannot land in the valid-digit range & too-small base or wrong width bound \\
+packed64+SWAR & $((T+\mathrm{GUARD})-P)\mathbin{\&}\mathrm{GUARD}=\mathrm{GUARD}$; $T-P$ & six-bit fields, guard-bit position, offset target, mask & wrong guard position or width; cross-field overflow \\
+tuple & none; elementwise subtraction & coordinate order and arity; allocate and compare five components & coordinate order or arity mismatch \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+All four encodings are exact and all four fit in a short procedure; what differs is what a reviewer has to trust. For the prime product, the proof is unique factorization together with the two exponent identities of Section~\ref{sec:lift}. For tuples, exactness is immediate, but every candidate allocates and compares five components. The packed variants sit between these poles: base-32 packing needs a width argument that a borrow cannot alias a valid coordinate, and guard-bit packing needs that argument plus a mask placed correctly in every field. In the artifact's history, an earlier base-5 packed solver suffered from a carry bug; choosing base 32 or base 64 removes that particular failure mode for these counts, while SWAR still requires the guard-bit invariant.
+
+The prime representation has a failure mode of its own: in fixed-width arithmetic, a product that overflows turns divisibility into a probabilistic test rather than an exact one. On this instance the largest reachable code is 53{,}805{,}675 (26 bits), so 32-bit unsigned and 64-bit integers are safe, and CPython's arbitrary-precision integers remove the issue by construction. We therefore describe the prime product as easier to explain and implement in the sense of having fewer interacting invariants and one canonical integer form for the three roles above---not as the only representation that can be implemented correctly or as universally preferable.
+
+\subsection{When the representation stops being the simple choice}
+Prime-product codes are not universally preferable. For a total of $S$ exposed cells over $m$ types, a prime code is at most $\prod_{i<m}p_i^{c_i}\le p_{m-1}^{S}$, so its bit length is at most $S\log_2 p_{m-1}$, while a fixed-width packed code needs roughly $m\lceil\log_2(S_{\max}+1)\rceil$ bits. For small $m$ and large $S$ (for example, a single long word over a small alphabet), fixed-width packing or a mixed-radix code can be narrower and faster than a prime product. For large $m$ and sparse counts, the logarithmic growth in the prime index can make prime codes comparatively compact, provided arbitrary-precision integers are available. In fixed-width languages, overflow turns the prime product into a probabilistic hash rather than an exact code, as noted above and emphasized by Andersen for 64-bit anagram keys \cite{andersen2026anagram}. In these regimes the prime product remains exact where the integer is wide enough, but it is no longer automatically the clearest or narrowest code, and the implementation choice should be revisited.
+
+\subsection{Hand computability: the arithmetic layer, not the search}
+\label{sec:hand}
+
+A natural question for a representation this small is how much of the computation survives with only pen and paper. The answer separates the encoding arithmetic from the enumeration.
+
+\paragraph{The hand-sized layer.}
+Label each tracked cell with its prime. A configuration's code is the product of the labels under its openings, and the target code is the product of the target multiplicities. For the default target, $T=2^3\cdot3\cdot5\cdot7^2\cdot11=64{,}680$ consists of eight prime factors and seven small multiplications. A partial product over at most nine exposed cells has at most nine prime factors, hence at most eight small multiplications. Feasibility can be checked without long division: cross out the partial multiset of prime factors from the target multiset. In the worked example, $P=2^2\cdot3$ cancels from $T$ to leave $2\cdot5\cdot7^2\cdot11=5{,}390$, which is both the certificate that $P\mid T$ and the residual key. If a target is presented as a decimal integer rather than a count vector, trial division by $2,3,5,7,11$ recovers its factorization; the count vector is the natural hand input.
+
+\paragraph{The search layer.}
+The combinatorial work is another matter. The instance has 22 distinct orientation masks and four quadrants, giving $4\times22=88$ quadrant products, each a product of two or three primes. That is a realistic hand table. Combining quadrants into half-configurations gives $N_L=N_R=336$ products per side, each a product of four or five primes; building both lists by hand is lengthy and error-prone, though conceptually mechanical. For the default target, 218 right and 156 left half-configurations survive the filter, so a hand join would form 156 quotients and match them against 218 right keys. Across all 1,103 reachable targets, checking each stored half-configuration poses $2\cdot336\cdot1{,}103=741{,}216$ feasibility questions before any lookup, even before accounting for grouping that can skip whole orientation groups; enumerating full placements would inspect 12,288 configurations.
+
+\paragraph{Verdict.}
+The prime product makes the encoding, every individual feasibility test, and the residual computation hand-computable; with a prepared table it also makes a single-target join inspectable on paper. It does not make most of the search hand-computable. The MITM decomposition reduces 12,288 full placements to 336 half-configurations per side, but that is still hundreds of candidates per target and hundreds of thousands over the complete evaluation. Pen-and-paper use is therefore best suited to tracing, checking, and explaining the algorithm rather than replacing its enumeration.
+
+\section{Evaluation: Verification and Ablation}
+\label{sec:ablation}
+
+This section tests the optimization and marks its limits. It first verifies complete solution sets on the instance, then measures the four encodings, separates structural factors, and asks whether prime products are necessary for the final performance floors. The evidence supports stage two and bounds the design-level claims of stage three; it does not add a new algebraic claim.
+
+\subsection{Complete verification on the instance}
+\label{sec:case}
+
+Verification uses the complete instance of Section~\ref{sec:instance}. To avoid circular validation, the artifact includes an independent verifier that rederives the instance from the rules, enumerates all placements cell by cell without prime products, and compares complete physical solution sets. Its five checks are summarized in Table~\ref{tab:verify} and reproduced in Appendix~\ref{app:verify}. In addition, our ablation script reimplements the prime, packed base-32, guard-bit packed base-64, and tuple MITM solvers with identical placement tables and compares the full solution sets for every reachable target (tuple on a deterministic sample). All comparisons pass.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Independent verification results. Full output is in Appendix~\ref{app:verify}.}
+\label{tab:verify}
+\begin{tabular}{@{}p{0.065\linewidth}p{0.45\linewidth}p{0.40\linewidth}@{}}
+\toprule
+Check & What is verified & Result \\
+\midrule
+P1 & Orientation tables are complete D4 orbits and respect orbit--stabilizer; shape orbits are disjoint & Sizes $8,2,4,8$; stabilizers $1,4,2,1$; $|O|\cdot|\mathrm{Stab}|=8$; 22 disjoint masks; PASS \\
+P2 & Prime encoding injective on $[0..9]^5$; all reachable products factor back to valid vectors & 100{,}000 vectors give 100{,}000 distinct products; PASS \\
+P3 & Independent enumeration of all legal placements and reachable targets & 12{,}288 physically distinct placements; 1{,}103 targets; PASS \\
+P4 & Complete physical solution sets of 11 solvers vs independent reference across all targets & 1{,}103 targets; all equal; default has 13 solutions; PASS \\
+P5 & Minimality facts and extremal targets & Minimum 3 visible animals; 122 unique-solution targets; maximum 78 solutions; PASS \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Filter selectivity.}
+Each half has 336 shape-pair/orientation configurations. Over the 1{,}103 reachable targets, the Q23 right-half divisibility filter retains 91.75 of 336 configurations on average (27.31\%), and the Q01 left-half filter retains 59.01 of 336 on average (17.56\%). For the default target, 218 of 336 right configurations and 156 of 336 left configurations pass. Thus the exact filter rejects 72.7\% of right candidates and 82.4\% of left candidates on average before they consume hash-table slots or lookups. This is the source of the constant-factor advantage measured next.
+
+\subsection{Experimental setup}
+All experiments use CPython 3.14.5 on an AMD Ryzen 7 7840H (8 cores, 16 logical processors) running Windows 11 (build 26300). The ablation timings are pure Python: although compiled \texttt{.pyd} extensions are present in the artifact, the ablation script loads \texttt{solve\_final.py} explicitly from source, and all four MITM implementations are plain Python. The artifact's companion lower-bound script, by contrast, imports whichever \texttt{.pyd} extension shadows the source for \texttt{final}, \texttt{rapid}, and \texttt{v6}; compiled numbers are noted separately where they are used. Timings are single-process wall-clock measurements and are best-of-seven for parsing and cached calls and best-of-five interleaved rounds per target for uncached MITM calls; the uncached benchmark includes right-table construction and left probing for each query, with no result cache or phase cache. The ablation code accompanying the manuscript implements four encodings over exactly the same placement tables:
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item \textbf{prime}: prime products, divisibility filter, quotient residual (Algorithm~\ref{alg:ppm});
+  \item \textbf{packed64+SWAR}: counts packed in 6-bit fields (5 count bits plus one guard bit), componentwise $\le$ tested by $((T+\mathrm{GUARD})-P)\,\&\,\mathrm{GUARD}=\mathrm{GUARD}$, residual $T-P$;
+  \item \textbf{packed32}: counts packed in 5-bit fields, no filter, residual $T-P$; the base $32>2\cdot 9$ ensures that any borrow produces a digit at least $22$ (as low as $32-9-1$ with an incoming borrow), which cannot equal a valid half-vector digit ($\le 9$), so the unfiltered join is still exact;
+  \item \textbf{tuple}: Python 5-tuples, no filter, elementwise subtraction.
+\end{itemize}
+Each method was checked against the prime solver on all 1{,}103 reachable targets (packed32 and packed64+SWAR) or on a 39-target deterministic sample (tuple); no discrepancies were found. The tuple variant is exact by construction: the right table is keyed by the exact right tuple and the left probe computes the componentwise difference $\mathbf t-\mathbf a_\ell$. Tuple equality holds if and only if all coordinates agree, and a negative residual coordinate cannot equal a nonnegative right-hand key, so the tuple join has neither false positives nor missed solutions. The 39-target run is therefore an implementation check rather than the basis of the exactness claim.
+
+\subsection{Target parsing}
+Table~\ref{tab:hot} (Panel A) reports the cost of turning a five-entry target dictionary into the corresponding representation. Exponentiation ($p^c$) is slower than a precomputed power lookup, but once a lookup table is used, prime parsing (0.600 $\mu$s) is comparable to packed parsing (0.588 $\mu$s for base-32; 0.519 $\mu$s in the same run for base-64) and tuple construction (0.550 $\mu$s). When the default target is hard-coded, no parsing occurs at all. This matters for the lower-bound discussion: the cost of \enquote{$\text{dict}\to\text{product}$} is the cost of one parser implementation, not a universal lower bound; any API receiving a dictionary must iterate it, and the arithmetic after iteration is a small, encoding-dependent constant. The artifact's lower-bound script groups dictionary iteration with the prime encoding when it reports a custom-target parsing floor. The table separates these factors: iteration over the dictionary is common to every encoding, whereas the arithmetic after iteration is not prime-specific---packed base-32 parsing costs 0.588 $\mu$s, packed base-64 0.519 $\mu$s, and tuple construction 0.550 $\mu$s, versus 0.600 $\mu$s for a prime power lookup.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Hot-path and parsing measurements in the same run ($\mu$s per call; best-of-seven, 100{,}000 iterations per row). Panel A converts a custom five-entry dictionary to an encoding; Panel B measures API floors and cached solvers.}
+\label{tab:hot}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\multicolumn{3}{@{}l}{\textbf{Panel A: target parsing alone}} \\
+Operation & & Time ($\mu$s) \\
+\midrule
+dict $\to$ prime, exponentiation $p^c$ & & 0.749 \\
+dict $\to$ prime, power lookup & & 0.600 \\
+dict $\to$ packed base-32, lookup & & 0.588 \\
+dict $\to$ packed base-64, lookup & & 0.519 \\
+dict $\to$ 5-tuple & & 0.550 \\
+\midrule
+\multicolumn{3}{@{}l}{\textbf{Panel B: cached API and floor witnesses}} \\
+Operation & & Time ($\mu$s) \\
+\midrule
+noop() & & 0.037 \\
+call + argument + return constant list & & 0.094 \\
+call + argument + list copy & & 0.144 \\
+dict.get + list copy (cached-table floor) & & 0.179 \\
+\texttt{final.solve(None)} (prime, cached) & & 0.287 \\
+\texttt{final.solve(dict)} (prime, cached) & & 1.089 \\
+packed32 cache, \texttt{None} (cached) & & 0.217 \\
+packed32 cache, dict (cached) & & 0.933 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Uncached MITM join}
+Table~\ref{tab:uncached} and Figure~\ref{fig:uncached} show the main positive result for prime products. Across all 1{,}103 reachable targets, the prime-filtered MITM has a median uncached latency of 80.8 $\mu$s (mean 84.7 $\mu$s). The hand-optimized guard-bit packed MITM, which implements an exact componentwise filter without prime products, takes 98.0 $\mu$s median (paired median ratio 1.22$\times$). Unfiltered base-32 packing takes 158.2 $\mu$s (1.94$\times$), and tuple vectors take 750.3 $\mu$s (9.06$\times$). The per-target distribution is wide (prime p10--p90: 46.2--128.3 $\mu$s) because targets with many solutions and many passing partials do more hash work, but the ordering of encodings is consistent across targets.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Uncached MITM latency per query over all 1{,}103 reachable targets (best of five interleaved rounds; right table built and probed per query, no caches). Ratios are paired per-target medians relative to prime.}
+\label{tab:uncached}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Encoding & Filter / residual & Median & Mean & p10--p90 & Paired ratio \\
+\midrule
+prime & divisibility / quotient & 80.8 & 84.7 & 46.2--128.3 & 1.00$\times$ \\
+packed64+SWAR & guard-bit $\le$ / subtraction & 98.0 & 102.4 & 58.0--150.3 & 1.22$\times$ \\
+packed32 & none / subtraction & 158.2 & 158.1 & 129.3--184.7 & 1.94$\times$ \\
+tuple & none / elementwise subtraction & 750.3 & 741.3 & 620.4--844.5 & 9.06$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar,
+  bar width=20pt,
+  width=0.86\linewidth,
+  height=5.4cm,
+  ymin=0,
+  ymax=950,
+  ytick={0,200,400,600,800},
+  symbolic x coords={Prime, Packed64+SWAR, Packed32, Tuple},
+  xtick=data,
+  x tick label style={font=\small},
+  ylabel={Median uncached latency ($\mu$s)},
+  ylabel style={font=\small},
+  tick label style={font=\small},
+  nodes near coords,
+  nodes near coords style={font=\scriptsize, /pgf/number format/fixed, /pgf/number format/fixed zerofill=true, /pgf/number format/precision=1},
+  enlarge x limits=0.15,
+]
+\addplot[fill=blue!45, draw=blue!70!black] coordinates {
+  (Prime,80.8) (Packed64+SWAR,98.0) (Packed32,158.2) (Tuple,750.3)
+};
+\end{axis}
+\end{tikzpicture}
+\caption{Median uncached MITM latency per query across 1{,}103 targets (linear vertical axis; values from Table~\ref{tab:uncached}). The median latency of the strongest exact alternative is 1.22$\times$ that of prime-product filtering, and that of unfiltered base-32 packing is 1.94$\times$.}
+\label{fig:uncached}
+\end{figure}
+
+The mechanism behind the gap is visible in the filter selectivity of Section~\ref{sec:case}. Prime products test a single integer for divisibility by a precomputed partial product; this both keeps fewer entries in the right table and skips more left candidates with one operation. The guard-bit packed alternative performs the same pruning with a subtraction and a mask and pays for a 6-bit-field layout and a slightly larger key; it recovers most, but not all, of the gap. The unfiltered base-32 variant performs the exact join without pruning, so it stores all 336 right configurations and probes all 336 left configurations for every target. Tuple vectors avoid arithmetic packing altogether but allocate and compare five-element tuples, which is roughly an order of magnitude slower.
+
+\subsection{Key size and the space bound}
+Table~\ref{tab:keys} compares the bit lengths of the 1{,}103 reachable target codes. The information-theoretic lower bound for identifying one of the 1{,}103 target classes is $\log_2 1{,}103=10.11$ bits (11 bits in the worst case). Prime codes range from 4 to 26 bits, with mean 15.85 and median 16; packed base-32 codes range from 2 to 23 bits, with mean 19.63 and median 21; packed base-64 codes range from 2 to 27 bits, mean 23.21. The prime encoding is therefore more compact on average on this distribution, but has a larger worst case than base-32 packing. None of these encodings reaches the 11-bit information bound, because each maps vectors into an integer or fixed-field space rather than enumerating only reachable classes. A full lookup table keyed by any injective encoding still needs exactly 1{,}103 keys; the space lower bound is a property of the 1{,}103 distinct target classes, not of prime products.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Bit lengths of target codes over all 1{,}103 reachable targets. The information-theoretic lower bound for $1{,}103$ classes is $\log_2 1{,}103=10.11$ bits.}
+\label{tab:keys}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Encoding & Min & Median & Mean & Max & Largest value \\
+\midrule
+prime & 4 & 16 & 15.85 & 26 & 53{,}805{,}675 \\
+packed base-32 & 2 & 21 & 19.63 & 23 & 5{,}276{,}704 \\
+packed base-64 & 2 & 25 & 23.21 & 27 & 84{,}152{,}384 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Structural decomposition of encoding and filtering}
+\label{sec:structural}
+Table~\ref{tab:structural} is a structural comparison, not a timing table. It separates three factors that the four measured encodings change together. First, integer packing replaces a five-component tuple key by one integer; the median key widths from Table~\ref{tab:keys} are 16, 21, and 25 bits for prime, packed32, and packed64. Second, early filtering reduces the expected number of right-table insertions from 336 to 91.7 (a 3.66$\times$ reduction) and left probes from 336 to 59.0 (a 5.69$\times$ reduction) on average over the reachable targets. Third, the two filtered encodings accept exactly the same candidate sets, so their difference is a constant-factor arithmetic and key-width difference: prime uses one divisibility test and a quotient with a median 16-bit key, whereas SWAR uses a guard-bit addition, subtraction, mask, and comparison with a median 25-bit key. The unfiltered controls accept all 336 candidates in each half; they differ only in key width and residual operation. Tuple retains five components and therefore pays componentwise hashing and comparison rather than one integer hash.
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{Structural cost indicators for the encoding/filter variants. The two rows labelled ``control'' are the comparisons used in the decomposition; their absolute timing is deferred to a later full re-measurement. ``Kept'' is the average number of half-configurations that pass the exact filter, out of 336 per half (prime and SWAR accept the same sets). Key widths are medians over the 1{,}103 reachable targets.}
+\label{tab:structural}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.245\linewidth}cc>{\raggedright\arraybackslash}X@{}}
+\toprule
+Variant & Early filter & Kept right/left & Key and residual \\
+\midrule
+prime & divisibility & 91.7 / 59.0 & median 16 bits; quotient \\
+prime post-check (control) & none & 336 / 336 & median 16 bits; floor quotient + product check \\
+packed64+SWAR & guard-bit & 91.7 / 59.0 & median 25 bits; subtraction \\
+packed64 no filter (control) & none & 336 / 336 & median 25 bits; subtraction \\
+packed32 & none & 336 / 336 & median 21 bits; subtraction \\
+tuple & none & 336 / 336 & five components; elementwise subtraction \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Under the unit-cost word-RAM model, the four measured encodings and the two structural controls share the same worst-case $O(N_L+N_R)$ query bound and the same MITM decomposition. The structural factors above predict the direction and rough size of constant-factor differences: packing removes componentwise hashing; early filtering removes about 72.7\% of right inserts and 82.4\% of left probes on average; and prime's remaining advantage over SWAR is a constant-factor combination of its narrower median key and cheaper filter expression. They do not by themselves determine wall-clock latency, which also depends on the interpreter, key distribution, and cache effects; a full re-measurement is left for a later revision.
+
+\subsection{The cached-query floor is representation-independent}
+\label{sec:cached}
+Panel~B of Table~\ref{tab:hot} gives an explicit ladder of floors on the same machine. A no-op function costs about 0.037 $\mu$s in this run; a function that consumes one argument and returns a constant list costs 0.094 $\mu$s; a call with an argument and a list copy costs 0.144 $\mu$s; a dictionary lookup followed by a list copy costs 0.179 $\mu$s. On this ladder, the cached pure-Python prime solver for the default target takes 0.287 $\mu$s, and for a custom dictionary target takes 1.089 $\mu$s. The artifact's lower-bound script, in which the compiled \texttt{.pyd} extension is active for \texttt{final}, gave 0.085 $\mu$s for the call floor, 0.170 $\mu$s for lookup plus copy, 0.217 $\mu$s for the default cached solve, and 0.725 $\mu$s for the custom cached solve; the spread reflects both ordinary microbenchmark variation and the compiled-versus-pure implementation difference.
+
+Two facts show that prime products are not what sets these numbers. First, the default path never evaluates $\varphi$: it uses a precomputed constant code and a cache hit, so its 0.287 $\mu$s in pure Python (or 0.217 $\mu$s with the compiled extension) is produced entirely by call, lookup, and copy overhead. Second, when a custom dictionary is parsed, the prime parser costs 0.600 $\mu$s, comparable to the packed base-32 parser (0.588 $\mu$s) and the tuple constructor (0.550 $\mu$s); the rest of the 1.089 $\mu$s custom pure-Python path is cache lookup, list copy, and function overhead. A packed-integer cache with the same API measured 0.217 $\mu$s for the default target and 0.933 $\mu$s for a custom dictionary target in the same run. Thus the cached floor is a Python call/argument/lookup/copy cost; any representation still has to pay it, and prime products neither raise nor lower it in any essential way.
+
+\subsection{Cold start is dominated by import, not by the encoding}
+\label{sec:cold}
+The artifact also measures fresh-process cold start (median of 15 subprocesses). An empty module import costs 1.111 ms on this machine. The minimal MITM solver \texttt{tiny}, which stores 22 orientation masks, 88 quadrant prime products, and 24 permutations as literals and performs no import-time computation, takes 1.130 ms to import and 0.337 ms for the first custom-target solve, for a total of 1.506 ms. Other variants range from 2.732 ms (\texttt{rapid}) to 9.967 ms (\texttt{v6}), with \texttt{final} at 3.193 ms; in that run the artifact's compiled extensions shadowed the source for \texttt{rapid}, \texttt{v6}, and \texttt{final}, while \texttt{tiny} and \texttt{ultra} are pure Python. These numbers are platform-specific empirical floors (the empty-module import is the hard CPython lower end here), not runtime-independent lower bounds. In \texttt{tiny}, prime products appear only as literal data; replacing those literals with packed integers would leave the import structure and first-solve algorithm unchanged. The encoding is therefore not a component of the cold-start bound either.
+
+\subsection{Is prime product necessary, or only convenient?}
+\label{sec:necessary}
+The evidence supports a precise answer:
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{For correctness and feasibility: no.} The packed64+SWAR, packed32, and tuple solvers are exact; the first two match prime products on all 1{,}103 targets, and the tuple solver, exact by its componentwise construction, matches on a 39-target implementation check. Removing prime products changes the representation of feasibility and residual lookup, not whether the problem can be solved.
+  \item \textbf{For asymptotic complexity: no.} All four variants draw from the same $N_L+N_R$ half-configuration tables; filtering reduces the realized right-table size and the number of probes, while unfiltered variants store and probe all half-configurations. For fixed $m$ and word-sized keys the expected query time is $O(N_L+N_R+|\text{output}|)$; if $m$ grows or keys exceed one machine word, all variants acquire a shared per-candidate factor $A(m,B)$, giving $O((N_L+N_R)A(m,B)+|\text{output}|)$. The prime lift saves a constant factor in filter selectivity and per-candidate arithmetic; it does not change the MITM decomposition or the number of half-configurations.
+  \item \textbf{For the practical uncached constant: yes, modestly.} The median latency of the strongest hand-tuned SWAR packed alternative is 1.22$\times$ that of prime products, and that of unfiltered base-32 packing is 1.94$\times$; without integer packing, tuple vectors take 9.06$\times$ the prime median. The gain comes from exact one-operation pruning and a compact average key, not from a different search space.
+  \item \textbf{For the final lower bounds: no.} The space bound is fixed by the 1{,}103 reachable targets; the cached-query floor is dominated by Python call, dictionary-iteration, lookup, and list-copy costs, with encoding-dependent arithmetic a small addition; the cold-start floor is dominated by module import. Prime products appear in none of these as a necessary term.
+\end{itemize}
+In short, the prime product is a useful constant-factor optimization and a clean way to make exactness transparent, but it is not the ingredient that makes the final lower bounds achievable. An implementation without it is possible and remains exact. In the strongest alternative tested here, the median time is 1.22$\times$ that of prime products (about 22\% longer), at the cost of a more intricate guard-bit filter; unfiltered packed keys take 1.94$\times$ and tuple vectors 9.06$\times$.
+
+\section{Related Work and Prior-Art Position}
+\label{sec:related}
+
+With the method and its evaluation in place, we position the prime-product construction relative to the literatures it draws on. We begin with the encoding itself, then discuss the MITM structure and the placement setting.
+
+\subsection{Prime-product multiset encodings}
+The fundamental theorem of arithmetic \cite{hardy2008number} gives the uniqueness on which \eqref{eq:phi} rests. Prime powers are the core of G\"odel's arithmetization of formal syntax \cite{godel1931ueber}; Tarau \cite{tarau2008declarative} develops prime-based encodings among a large family of data-type isomorphisms including finite multisets. Papadakis \cite{papadakis2021universal} studies the optimality of primes as an encoding basis for integers; that analysis concerns integer representations rather than multiset keys in an MITM join. In programming practice, multiplying distinct primes assigned to letters is a well-known way to build collision-free anagram signatures: Scipython published a short note on prime products for anagram testing in 2018 \cite{scipython2018anagram}, and Andersen's 2026 anagram-indexing article describes tuning the prime assignment so that every word of a dictionary fits a collision-free 64-bit key, while explicitly noting that overflow turns the construction into an ordinary hash \cite{andersen2026anagram}. In combinatorics, multivariate generating functions encode count vectors as exponent vectors and extract coefficients \cite{wilf1994generatingfunctionology}; evaluating at primes is a different operation from formal coefficient extraction, but the exponent-vector viewpoint is standard.
+
+What is less standard is using \emph{divisibility} as an exact componentwise-$\le$ filter inside an MITM join and using the integer quotient directly as the residual lookup key. This is a direct consequence of unique factorization, and it may well appear in unpublished competitive-programming notes; our search did not locate a formal write-up of the combination. Table~\ref{tab:prior} summarizes the position. The defensible novelty claim is therefore the formulation and evaluation of this combination for multiset-target placement, not the prime encoding, MITM, or exact cover individually.
+
+\subsection{Meet-in-the-middle and vector subset problems}
+MITM search is classical. Horowitz and Sahni \cite{horowitz1974computing} introduced the split-and-list method for partition and knapsack problems; Schroeppel and Shamir \cite{schroeppel1981t} gave time--space tradeoffs for NP-complete problems; Diffie and Hellman \cite{diffie1977exhaustive} used the term in cryptanalysis. Subset sum and multidimensional knapsack are NP-hard in general \cite{karp1972reducibility,kellerer2004knapsack}. In all of these, the join predicate is normally written additively: a left partial sum $s_L$ requires a right partial sum $t-s_L$. Our work does not change the MITM structure or its asymptotic complexity. It changes the \emph{representation} of the constraint object: instead of an additive tuple or packed sum, a partial multiset is represented by $\varphi(\mathbf c)$, and the join condition is multiplicative. Since bounded non-negative vectors can also be packed into a single additive integer, the distinction is one of filtering power, arithmetic cost, and implementation simplicity, not of complexity class.
+
+\subsection{Placement, exact cover, and counting puzzles}
+Exact cover asks for a subfamily of sets that covers every element exactly once. Knuth's Algorithm X with dancing links (DLX) is the standard backtracking method for such puzzles, including polyomino tiling and exact-cover instances \cite{knuth2000dancing,knuth2011taocp}. Extensions such as colored exact cover keep secondary items and colors, and are implemented in packages such as \texttt{xcover} \cite{rudge2026xcover}. Our problem differs in the constraint: cells need not be covered exactly once (pieces occupy disjoint quadrants by construction), while the \emph{counts} of several exposed types must equal a query vector. This is a multiset-target constraint rather than a binary coverage constraint. The general computational setting also touches constraint programming \cite{rossi2006handbook}, multidimensional knapsack \cite{kellerer2004knapsack}, and the complexity of packing puzzles \cite{demaine2007jigsaw}. Demaine and Demaine, for example, relate jigsaw puzzles, edge matching, and polyomino packing to NP-complete problems; that line of work explains why placement puzzles are a natural source of test instances, but it does not study count-vector encodings.
+
+The specific four-piece, 6$\times$6 animal-stencil instance used in this paper is a reconstruction of a commercial puzzle, not a claimed new game. It is SmartGames' \emph{Hide \& Seek Safari} (2005, SG 101), designed by Raf Peeters \cite{smartgamesSafari2005,peetersHideSeek}; Section~\ref{sec:instance} distinguishes the commercial rotation-only configuration from the reflection-augmented evaluation instance. The game belongs to the broad family of cutout/placement puzzles in which pieces with fixed openings are laid over a board and the exposed symbols are inspected. Its commercial origin explains why 48 published challenges and a fixed four-piece board were available for reconstruction; the algorithmic question is independent of the game's origin.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Position of this work relative to the closest lines of research.}
+\label{tab:prior}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.215\linewidth}*{5}{>{\centering\arraybackslash}X}@{}}
+\toprule
+Line of work & Prime multiset key & Divisibility filter & MITM join & Placement puzzle & Full case study \\
+\midrule
+G\"odel \cite{godel1931ueber}; Tarau \cite{tarau2008declarative} & Yes & No & No & No & No \\
+Anagram signatures \cite{scipython2018anagram,andersen2026anagram} & Yes & No & No & No & No \\
+Knapsack MITM \cite{horowitz1974computing,schroeppel1981t} & No & No & Yes (additive) & No & No \\
+Exact / colored cover \cite{knuth2000dancing,rudge2026xcover} & No & No & No & Yes & No \\
+Packing puzzles \cite{demaine2007jigsaw} & No & No & No & Yes & No \\
+\textbf{This work} & Yes (classical) & Yes (exact) & Yes (multiplicative) & Yes (instance) & Yes (1{,}103 targets) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Threats to Validity and Limitations}
+\label{sec:threats}
+
+\paragraph{Instance scope.}
+The case study is small: 12{,}288 full placements and 1{,}103 reachable targets. The prime encoding's constant-factor advantage may differ on larger boards, more types, or denser count ranges, especially when big-integer arithmetic stops fitting in one limb. The general bounds in Section~\ref{sec:necessary} are asymptotic and qualitative; the measured ratios are specific to this instance and runtime.
+
+\paragraph{Runtime and implementation.}
+Timings are from CPython 3.14.5 on one Windows 11 machine and are sensitive to CPU frequency, background load, and interpreter version. We mitigate noise with repeated best-of rounds and interleaved per-target measurements, but microsecond-level values should be read as orders of magnitude and ratios, not exact constants. A full re-measurement of absolute latencies is left for a later revision; the structural analysis in Section~\ref{sec:structural} is independent of the runtime. The packed and tuple baselines were written to be clean and fair (same tables, same dataflow), but they are not the result of an exhaustive optimization campaign; a specialist could likely tune them further. Compiled Cython extensions in the artifact reduce absolute hot-path numbers (for example, \texttt{final} drops from 0.287 to 0.217 $\mu$s on the default target and from 1.089 to 0.725 $\mu$s on a custom target), but they do not change the logical floor argument for cached calls.
+
+\paragraph{Lower-bound terminology.}
+The \enquote{floors} in Section~\ref{sec:ablation} are measured baselines in a specific CPython environment, not unconditional complexity-theoretic lower bounds. The only representation-independent lower bound we state is the information/pigeonhole bound for a direct-address table that distinguishes 1{,}103 target classes. We have deliberately avoided claiming a universal lower bound on all possible algorithms.
+
+\paragraph{Prior-art search.}
+The search in Appendix~\ref{app:search} used general web search, arXiv, Crossref, and PyPI. It did not include paywalled database full-text search, non-English forums, or a comprehensive review of competitive-programming editorials. The finding that the exact combination was not located is therefore a bounded negative result, not proof of priority or absence of similar games. The prime encoding itself is demonstrably prior art \cite{godel1931ueber,tarau2008declarative,scipython2018anagram,andersen2026anagram}. A reader considering submission should describe the contribution as a formulation, complete verification, and ablation, not as the invention of prime-product encoding.
+
+\paragraph{Human-factors scope.}
+The advantages discussed in Section~\ref{sec:human} concern the number and interaction of invariants in the code and in the correctness argument. We did not run a controlled experiment measuring how quickly programmers learn, write, or debug the four encodings, and the carry-bug remark is an anecdotal observation from one artifact's history. Claims about comprehension should therefore be read as design-level consequences of the representations, not as measured productivity effects.
+
+\paragraph{Formal verification.}
+Correctness is proved on paper for the abstract algorithm and checked exhaustively on all reachable targets of the instance for several implementations. The implementation-level proof (for example, bit order in masks or dictionary behavior) is validated by tests rather than by a machine-checked proof assistant. The independent verifier and the exhaustive comparisons substantially reduce the risk of a shared bug, but they are not a formal refinement proof.
+
+\section{Conclusion}
+\label{sec:conclusion}
+We followed the prime-product lift through introduction, optimization, and implementation. Introducing $\varphi(\mathbf c)=\prod_i p_i^{c_i}$ turns addition of count vectors into integer multiplication and componentwise order into divisibility, so partial feasibility is the exact test $T\bmod P=0$ and residual lookup uses the exact quotient $T/P$. Turning these identities into an MITM join yields a short list of optimization rules: precompute partial products, filter before right-table insertion and left probing, and use the quotient directly as the complementary key. In the implementation, the same representation unifies partial code, feasibility certificate, hash key, and complement, so the core join needs no field layout, guard bits, or borrow rule. Section~\ref{sec:human} presented this as a design-level consequence, supported by a minimal core and a comparison of invariants, and marked where the simplicity stops.
+
+The arithmetic layer is also hand-sized. A target or partial code consists of at most nine small primes, feasibility is checked by factor cancellation, and the residual is obtained without long division. The search is not hand-sized: 88 quadrant products are plausible table work, 336 half-configurations per side are already lengthy to build, and the full 1,103-target evaluation is beyond pen-and-paper reach.
+
+On the fully enumerated 12{,}288-placement instance, the optimization has a measurable constant-factor value: the hand-optimized guard-bit packed solver, the unfiltered packed solver, and tuple vectors take 1.22$\times$, 1.94$\times$, and 9.06$\times$ the median uncached time of prime products, respectively. All encodings remain exact and share the same MITM structure; the asymptotic qualification for variable $m$ and large keys is stated in Section~\ref{sec:algorithm}. The structural decomposition separates integer packing, early filtering, and key width as distinct contributors. The same analysis marks the boundary: the 1{,}103-key space bound, cached-call floor, and import-dominated cold start are representation-independent, and alternative encodings realize the same algorithm without prime products. Prime-factorization multiset keys are classical; the defensible contribution is the exact filter-and-join formulation, the implementation analysis, the complete verification, and the ablation that separates constant-factor benefits from necessity.
+
+\section*{Data and Code Availability}
+The evaluation uses the public repository \texttt{boltomli/PicatEuler}, directory \texttt{others/HideAndSeek} \cite{li2026hideandseek}. The artifact's original prime-product solver dates to commit \texttt{f78109b} (4 December 2016); the independent verifier and solver variants used for timing are in later commits, with the reported state at commit \texttt{59c9e1d}. The encoding-ablation script, its JSON output, and logs are provided in the \texttt{paper/} directory of the same working copy (\texttt{ablation\_encoding.py}, \texttt{ablation\_results.json}, and \texttt{results/}). Commands used for the reported results (run from the repository root with the project's virtual-environment interpreter, CPython 3.14.5):
+\begin{verbatim}
+python verify_proof.py
+python test_solvers.py
+python bench_lower_bound.py
+python paper/ablation_encoding.py
+\end{verbatim}
+The ablation script reads the solver tables from the parent directory and writes its JSON summary alongside itself. See \texttt{paper/README.md} for the package layout, build recipe, and reproduction notes.
+
+\section*{Author Contributions}
+Song Li: conceptualization of the prime-product formulation, software, verification, experiments, and writing.
+
+\section*{Competing Interests}
+The author declares no competing financial or non-financial interests.
+
+\section*{Acknowledgments}
+The author thanks the maintainers and contributors of the public repository and the open-source Python and \LaTeX{} toolchains used for the artifact and manuscript. No external funding was received.
+
+\appendix
+
+\section{Prior-Art Search Protocol}
+\label{app:search}
+Searches were conducted on 18--19 December 2026 using a general web search engine, arXiv, Crossref, and PyPI. The following query families were used; quoted strings are shown as entered (with minor normalization):
+\begin{itemize}[leftmargin=1.3em,itemsep=1pt]
+  \item \texttt{"prime product" encoding puzzle counts algorithm};
+  \item \texttt{"product of primes" encode multiset / anagram / "number of" letters};
+  \item \texttt{"prime factorization" encoding "meet in the middle" subset};
+  \item \texttt{"multiplicative encoding" multiset prime factors algorithm};
+  \item \texttt{"prime" encoding vector exponents divisibility "meet-in-the-middle"};
+  \item \texttt{"colored exact cover" OR "multicolored exact cover" algorithm};
+  \item \texttt{"multidimensional subset sum" meet-in-the-middle algorithm};
+  \item \texttt{Knuth "Dancing links" arXiv}; \texttt{G\"odel numbering prime factorization encode finite multisets};
+  \item \texttt{"Hide and Seek" puzzle "Gazelle" "Rhino" "Zebra"}; \texttt{"Hide\&Seek" puzzle board quadrants masks "prime"};
+  \item \texttt{"cover" "cutouts" puzzle "reveal" animals board 6x6}; \texttt{"stencil" puzzle "cover" grid reveal specified counts game};
+  \item \texttt{"Safari Hide \& Seek"} \texttt{SmartGames SG 101};
+  \texttt{SmartGames archive} \texttt{"Hide \& Seek Safari"};
+  \item \texttt{Raf Peeters "Hide and Seek Safari" design notes};
+  \item Crossref DOI metadata and BibTeX records for the cited classic references; PyPI page and documentation for \texttt{xcover}; arXiv abstract pages for Knuth and Tarau.
+\end{itemize}
+The initial exact-instance queries for the animal-stencil puzzle returned unrelated entertainment and children's pages, and the broad phrase \enquote{Hide and Seek puzzle} is heavily polluted by unrelated titles. A follow-up search using the packaging title, SKU, and designer identified the commercial source: the SmartGames archive lists \emph{Hide \& Seek Safari}, SKU SG 101, 2005, Classic Games, as discontinued \cite{smartgamesSafari2005}, and the designer's notes describe four tiles, 3,072 placements, and 48 challenges \cite{peetersHideSeek}. No indexed page described a prime-product solver for the four-piece 6$\times$6 instance. By contrast, the prime-product multiset key was easy to locate in anagram discussions \cite{scipython2018anagram,andersen2026anagram} and in the formal encoding literature \cite{tarau2008declarative}. This asymmetry is the basis for the paper's conservative algorithmic novelty claim.
+
+\section{Verification Output and Instance Details}
+\label{app:verify}
+The independent verifier output is reproduced below (abridged only in whitespace). It enumerates all placements cell by cell without using prime products, checks the orbit-stabilizer relation for each shape, verifies injectivity of prime encoding on all $10^5$ vectors in $[0..9]^5$, and compares the complete physical solution sets of the eleven solver variants in the artifact for every reachable target.
+
+\begin{verbatim}
+P1  Orientation completeness (orbit-stabilizer under D4)
+    shape 1: |orbit|= 8  |stabilizer|=1  |orbit|*|stab|=8
+    shape 2: |orbit|= 2  |stabilizer|=4  |orbit|*|stab|=8
+    shape 3: |orbit|= 4  |stabilizer|=2  |orbit|*|stab|=8
+    shape 4: |orbit|= 8  |stabilizer|=1  |orbit|*|stab|=8
+    distinct orientation masks: 22; holes per shape: [3, 2, 2, 2] (total 9)
+    PASS
+P2  Prime-encoding injectivity
+    [0..9]^5 vectors: 100000, distinct products: 100000 (bijection)
+    all 1103 reachable products factor back to valid count vectors
+    PASS
+P3  Exhaustive search space (independent cell-by-cell enumeration)
+    placements: 12288 (all physically distinct)
+    reachable targets: 1103
+    default target solutions: 13, allocation dist: [2, 3, 8]
+    visible-animal histogram over all 12288 configs:
+      [(3, 40), (4, 412), (5, 1732), (6, 3736),
+       (7, 4144), (8, 1996), (9, 228)]
+    PASS
+P4  Solution-set exactness for all 1103 reachable targets
+    checked 1103 targets x 11 solvers (v2 on 27 sampled targets) -- all equal
+    PASS
+P5  Minimality facts
+    default target: 9 holes - 8 animals = 1 empty cell in EVERY solution
+    minimum animals revealed over all 12288 placements: 3
+      (witness shapes (0, 1, 2, 3), masks (70, 40, 144, 12))
+    reachable targets: 1103; min positive solution count: 1
+      (122 unique-solution targets); max: 78 (target counts (1, 2, 1, 1, 1))
+    PASS
+ALL PROOF CHECKS PASSED
+\end{verbatim}
+
+The visible-animal histogram in P3 sums to $40+412+1732+3736+4144+1996+228=12{,}288$, as expected. The maximum-solution target is $(1,2,1,1,1)$ with code $2\cdot3^2\cdot5\cdot7\cdot11=6{,}930$ and 78 solutions. The minimum visible-animal count is 3, attained, for example, by the witness masks listed above; since every placement exposes exactly 9 cells, the maximum number of empty cells is 6.
+
+\section*{Supplementary Tables and Logs}
+The complete raw outputs of the ablation and lower-bound scripts are stored alongside the manuscript as \texttt{results/ablation.txt} and \texttt{results/lower\_bound.txt}. The JSON file \texttt{ablation\_results.json} records the per-method medians, means, percentiles, paired ratios, key statistics, and filter-selectivity values used in Tables~\ref{tab:uncached}--\ref{tab:keys}.
+
+\begin{thebibliography}{99}
+\small
+
+\bibitem{karp1972reducibility}
+R.~M. Karp.
+\newblock Reducibility among combinatorial problems.
+\newblock In \emph{Complexity of Computer Computations}, pages 85--103. Springer, 1972.
+\newblock doi:10.1007/978-1-4684-2001-2\_9.
+
+\bibitem{horowitz1974computing}
+E.~Horowitz and S.~Sahni.
+\newblock Computing partitions with applications to the knapsack problem.
+\newblock \emph{Journal of the ACM}, 21(2):277--292, 1974.
+\newblock doi:10.1145/321812.321823.
+
+\bibitem{diffie1977exhaustive}
+W.~Diffie and M.~E. Hellman.
+\newblock Exhaustive cryptanalysis of the NBS data encryption standard.
+\newblock \emph{Computer}, 10(6):74--84, 1977.
+\newblock doi:10.1109/C-M.1977.217750.
+
+\bibitem{schroeppel1981t}
+R.~Schroeppel and A.~Shamir.
+\newblock A $T=O(2^{n/2})$, $S=O(2^{n/4})$ algorithm for certain NP-complete problems.
+\newblock \emph{SIAM Journal on Computing}, 10(3):456--464, 1981.
+\newblock doi:10.1137/0210033.
+
+\bibitem{knuth2000dancing}
+D.~E. Knuth.
+\newblock Dancing links.
+\newblock \emph{Millennial Perspectives in Computer Science}, pages 187--214, 2000.
+\newblock arXiv:cs/0011047.
+
+\bibitem{knuth2011taocp}
+D.~E. Knuth.
+\newblock \emph{The Art of Computer Programming, Volume 4A: Combinatorial Algorithms, Part 1}.
+\newblock Addison-Wesley, 2011.
+
+\bibitem{rudge2026xcover}
+J.~F. Rudge.
+\newblock \texttt{xcover}: Exact cover with colors, version 0.2.6, 2026.
+\newblock Python Package Index, \url{https://pypi.org/project/xcover/} (accessed 19 December 2026).
+
+\bibitem{demaine2007jigsaw}
+E.~D. Demaine and M.~L. Demaine.
+\newblock Jigsaw puzzles, edge matching, and polyomino packing: Connections and complexity.
+\newblock \emph{Graphs and Combinatorics}, 23(Suppl.~1):195--208, 2007.
+\newblock doi:10.1007/s00373-007-0713-4.
+
+\bibitem{kellerer2004knapsack}
+H.~Kellerer, U.~Pferschy, and D.~Pisinger.
+\newblock \emph{Knapsack Problems}.
+\newblock Springer, 2004.
+\newblock doi:10.1007/978-3-540-24777-7.
+
+\bibitem{rossi2006handbook}
+F.~Rossi, P.~van Beek, and T.~Walsh, editors.
+\newblock \emph{Handbook of Constraint Programming}.
+\newblock Elsevier, 2006.
+
+\bibitem{hardy2008number}
+G.~H. Hardy and E.~M. Wright.
+\newblock \emph{An Introduction to the Theory of Numbers}.
+\newblock Oxford University Press, 6th edition, 2008.
+
+\bibitem{godel1931ueber}
+K.~G\"odel.
+\newblock \"Uber formal unentscheidbare S\"atze der Principia Mathematica und verwandter Systeme I.
+\newblock \emph{Monatshefte f\"ur Mathematik und Physik}, 38(1):173--198, 1931.
+\newblock doi:10.1007/BF01700692.
+
+\bibitem{tarau2008declarative}
+P.~Tarau.
+\newblock Declarative combinatorics: Isomorphisms, hylomorphisms and hereditarily finite data types in Haskell.
+\newblock arXiv:0808.2953, 2008 (revised 2009).
+\newblock \url{https://arxiv.org/abs/0808.2953}.
+
+\bibitem{scipython2018anagram}
+Scipython.
+\newblock Using prime numbers to determine if two words are anagrams.
+\newblock Blog post, 1 February 2018.
+\newblock \url{https://scipython.com/blog/using-prime-numbers-to-determine-if-two-words-are-anagrams/} (accessed 18 December 2026).
+
+\bibitem{andersen2026anagram}
+D.~G. Andersen.
+\newblock 11 nanoseconds per word: Ridiculously over-optimizing anagrams.
+\newblock Blog post, 27 October 2026.
+\newblock \url{https://wiredream.com/anagram-fun/} (accessed 19 December 2026).
+
+\bibitem{wilf1994generatingfunctionology}
+H.~S. Wilf.
+\newblock \emph{generatingfunctionology}.
+\newblock Academic Press, 2nd edition, 1994.
+
+\bibitem{papadakis2021universal}
+I.~N. M. Papadakis.
+\newblock On the universal encoding optimality of primes.
+\newblock \emph{Mathematics}, 9(24):3155, 2021.
+\newblock doi:10.3390/math9243155.
+
+\bibitem{smartgamesSafari2005}
+SmartGames.
+\newblock \emph{Hide \& Seek Safari} (packaged as \emph{Safari Hide \& Seek}), SKU SG 101, Classic Games, 2005. Designed by Raf Peeters.
+\newblock Product archive, \url{https://smartgames.eu/uk/smartgames-archive} (accessed 19 December 2026); packaging image, \url{https://d32bxxnq6qs937.cloudfront.net/sites/default/files/SG-101-H%26SSafari-%28pack%29.jpg}.
+
+\bibitem{peetersHideSeek}
+R.~Peeters.
+\newblock The story behind the creation of Hide \& Seek Safari and Pirates.
+\newblock Design notes, SmartGames and Puzzles, \url{https://smartgamesandpuzzles.com/hide-and-seek.html} (accessed 19 December 2026).
+
+\bibitem{li2026hideandseek}
+S.~Li.
+\newblock \texttt{PicatEuler}: HideAndSeek solver, verifier, and benchmarks.
+\newblock GitHub repository, \url{https://github.com/boltomli/PicatEuler/tree/master/others/HideAndSeek} (accessed 18 December 2026).
+\newblock Original prime-product solver in commit \texttt{f78109b} (4 December 2016); reported state at commit \texttt{59c9e1d} (18 December 2026).
+
+\end{thebibliography}
+
+\end{document}
+

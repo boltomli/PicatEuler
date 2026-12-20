@@ -1,0 +1,39 @@
+======================================================================
+  Hide and Seek — Cross-Validation Test Suite
+======================================================================
+
+  [PASS] default (3E 1L 1Z 2G 1R)  (13 solutions)
+  [PASS] 2E 2L 1Z 2G 1R  (23 solutions)
+  [PASS] 3E 3G 1R  (5 solutions)
+  [PASS] 1E 1L 2Z 2G 2R  (9 solutions)
+  [PASS] 2E 1L 1Z 1G 3R  (20 solutions)
+  [PASS] 4E 1L 1Z 1G 1R  (7 solutions)
+  [PASS] 1E 2L 2Z 1G 2R  (29 solutions)
+  [PASS] 2E 2L 2Z 2G  (12 solutions)
+  [PASS] 2E 2L 2G 2R  (14 solutions)
+  [PASS] 3L 3G 2R  (3 solutions)
+  [PASS] 1E 3L 1Z 2G 1R  (24 solutions)
+  [PASS] 2E 1L 2Z 1G 2R  (24 solutions)
+  [PASS] 1E 1L 1Z 1G 1R (min)  (53 solutions)
+  [PASS] all-empty target  (0 solutions)
+  [PASS] 8E  (0 solutions)
+  [PASS] 5G 3R  (0 solutions)
+  [PASS] 4E 2L 2G  (0 solutions)
+  [PASS] 1Z (tiny)  (0 solutions)
+  [PASS] 1E 1L (tiny)  (0 solutions)
+  [PASS] 3E  (1 solutions)
+  [PASS] 2R  (0 solutions)
+  [PASS] 4G  (0 solutions)
+  [PASS] 5L  (2 solutions)
+  [PASS] 1E 5L  (3 solutions)
+  [PASS] 2E 5L 1G  (1 solutions)
+  [PASS] 6G  (2 solutions)
+  [PASS] 2E 1Z 5G  (6 solutions)
+  [PASS] 1E 1Z 1G 5R  (2 solutions)
+  [PASS] 2E 2L 2Z 2G 2R  (0 solutions)
+  [PASS] 3E 2L 1Z 3G 1R  (0 solutions)
+  [PASS] 1E 1L 3Z 1G 2R  (13 solutions)
+
+======================================================================
+  31/31 tests passed, 0 failed
+======================================================================

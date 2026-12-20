@@ -1,0 +1,783 @@
+\documentclass[UTF8]{csoarticle}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{float}
+\usepackage{url}
+
+\newtheorem{theorem}{定理}
+\newtheorem{lemma}{引理}
+\newtheorem{corollary}{推论}
+\newtheorem{proposition}{命题}
+\theoremstyle{definition}
+\newtheorem{definition}{定义}
+\newtheorem{remark}{注}
+\newtheorem{example}{例}
+\renewcommand{\proofname}{证明}
+
+\floatname{algorithm}{算法}
+\algrenewcommand\algorithmicrequire{\textbf{输入：}}
+\algrenewcommand\algorithmicensure{\textbf{输出：}}
+
+\titleCHN{多重集目标中途相遇搜索的\\ 素数积提升：精确性、消融与局限}
+\titleENG{Prime-Product Lifting for Multiset-Target\\ Meet-in-the-Middle Search:\\ Exactness, Ablations, and Limits}
+\authorCHN{Song Li\affil{1}\textsuperscript{*}}
+\authorENG{Song Li\affil{1}*}
+\affiliationCHN{\affil{1} 独立研究者}
+\affiliationENG{\affil{1} Independent Researcher}
+\abstractCHN{目的：研究多重集目标摆放问题中，如何用素数积表示可见类型计数向量，并据此优化中途相遇（MITM）连接。方法：定义素数积提升 $\varphi(\mathbf c)=\prod_i p_i^{c_i}$，证明其单射幺半群同态与序嵌入性质，使部分摆放的可行性等价于整除性、残差等于商；据此给出预计算、右端插入前过滤、左端探测前过滤以及以商作键的精确连接算法，并在 12{,}288 个合法摆放、1{,}103 个可达目标的实例上与 32 进制打包、guard-bit（SWAR）打包及元组编码进行对比。结果：所有可达目标上的解集与两种打包编码完全一致，元组编码在 39 个目标样本上一致；未缓存查询的中位延迟分别为 80.8、98.0、158.2 和 750.3 $\mu$s，素数积相对三种替代的配对中位比为 1.22$\times$、1.94$\times$ 和 9.06$\times$；结构分解区分了整数打包、提前过滤与键宽的影响。局限：实例规模较小，计时依赖 CPython 实现，未开展人因实验，且素数积编码本身属于已有技术。结论：素数积的主要贡献是精确的过滤—连接建模、完整验证与消融分析；它带来常数因子收益，但不是精确性或 MITM 结构的必要条件。}
+\abstractENG{Objective: We study prime-product representation of visible-type count vectors for exact filtering and join. Methods: We define the prime-product lift, prove injectivity and order preservation, and use divisibility and the quotient residual to derive an optimized meet-in-the-middle (MITM) join. On 12,288 placements and 1,103 targets, we compare prime products with packed base-32, guard-bit (SWAR) packed base-64, and tuples. Results: All reachable targets agree with packed encodings; a 39-target sample agrees with tuples. Median uncached latencies are 80.8, 98.0, 158.2, and 750.3 microseconds (ratios 1.22x, 1.94x, 9.06x). Limitations: The instance is small, timings depend on CPython, no human study was conducted, and the encoding is prior art. Conclusions: The contribution is the exact filter-and-join formulation, verification, and ablation; prime products give a constant-factor gain but are not necessary for exactness or MITM structure.}
+\keywordCHN{计算机软件与理论；素数积编码；多重集约束；中途相遇搜索；精确覆盖}
+\keywordENG{Computer software and theory; Prime-product encoding; Multiset constraints; Meet-in-the-middle search; Exact cover}
+\cateidCHN{TP301.6}
+\authorIntroduction{Song Li，独立研究者，主要研究方向：组合搜索算法、精确编码与可复现性评估。通信作者：Song Li；ORCID: 0009-0001-2286-7524；主页: https://github.com/boltomli。}
+\fund{无外部资助。}
+
+\begin{document}
+
+\maketitle
+\emergencystretch=3em
+
+\section{引言}
+\label{sec:intro}
+
+许多组合搜索问题要求选择一组物品、动作或资源，使若干类型出现的次数恰好等于给定的目标向量，而不是只满足单一项。例如拼图摆放、模式匹配、多约束资源分配以及多维精确和问题。当一个配置可以分解为两半时，中途相遇（meet-in-the-middle，MITM）搜索会枚举两半，并通过哈希表连接兼容的配对。若约束是标量和，连接很简单：所需补数就是一次减法。但对于计数向量，必须决定如何表示部分多重集、如何判断它能否扩展为目标，以及如何计算残差键。
+
+本文只分离出一个表示选择，即\emph{素数积提升}：
+\begin{equation}
+  \varphi:\mathbb N^m\longrightarrow \mathbb Z_{>0},\qquad
+  \varphi(c_0,\ldots,c_{m-1})=\prod_{i=0}^{m-1}p_i^{c_i},
+  \label{eq:phi}
+\end{equation}
+其中 $p_0,p_1,\ldots$ 为素数 $2,3,5,\ldots$。在该映射下，计数向量的加法变成整数乘法，逐分量比较变成整除关系，减法变成精确整数除法。这一表示本身并不新颖：素数分解已被用于编码有限多重集和字母异位词的直方图数十年。本文关注的是这种表示在中途相遇搜索中起什么作用。我们按三个阶段展开。
+
+\emph{阶段一：引入。} 我们定义该提升并建立它提供的精确恒等式。唯一分解使部分摆放的可行性变成整除检验，并使残差向量变成商。这里没有近似，查询时也不需要解码回向量。
+
+\emph{阶段二：优化。} 我们把这些恒等式转化为连接规则：每半只预计算一次乘积，在插入哈希表之前丢弃不可行的右半配置，在探测之前丢弃不可行的左半配置，并直接把商用作互补哈希键。我们证明由此得到的过滤—连接算法正确，然后在完全枚举的实例上衡量该表示相对于精确打包整数和元组替代方案的价值。
+
+\emph{阶段三：理解与实现。} 我们考察该表示要求人同时在头脑中保持什么。一个整数形式同时充当部分编码、可行性证书和哈希键，其商则充当互补键。因此，素数积连接不需要选择字段宽度、设置 guard bit 掩码或实现借位规则。我们用最小实现核心以及各编码必须维护的不变量对比来具体说明这一点。这些是关于解释和代码的设计层面论断，不是来自受试者实验的测量；第~\ref{sec:human} 节说明其依据与边界。
+
+本文用三个问题组织，每个阶段对应一个问题：
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt]
+  \item \emph{引入：} 该提升对可行性、排序和残差计算提供了哪些精确代数保证？
+  \item \emph{优化：} 这些保证如何改变 MITM 连接，相对于精确打包编码和元组编码又有多少收益？
+  \item \emph{理解与实现：} 该表示让实现者不必再同时维护哪些东西，这种简洁性在哪里停止？
+\end{enumerate}
+我们依次回答这些问题，并用完整验证、下界分析和现有技术检索来界定结论的边界。
+
+\paragraph{主要贡献。}
+本文的答案如下。
+\begin{enumerate}[leftmargin=1.5em,itemsep=1pt]
+  \item \textbf{形式化模型与精确提升。} 我们把多重集目标块摆放表述为计数向量上的查询问题，并证明素数积提升是单射幺半群同态，其整除序恰好就是计数上的逐分量序（引理~\ref{lem:monoid} 和引理~\ref{lem:order}）。因此，$T\bmod P=0$ 是部分摆放的精确可行性检验，而 $T/P$ 是精确残差键，无需解码步骤。
+  \item \textbf{优化的过滤—连接算法。} 我们给出素数积 MITM 算法（算法~\ref{alg:ppm}），证明其可靠性与完备性（定理~\ref{thm:correct}），并给出代数允许的四条优化规则：预计算乘积、过滤右端插入、过滤左端探测、复用商作为查找键。其期望时间和空间与半配置数量成线性关系，而不是与全部配置的笛卡尔积成线性关系。
+  \item \textbf{透明度与实现简洁性。} 我们明确说明在整个流程中使用同一种表示会带来什么：部分编码、可行性证书、哈希键和互补残差都是同一映射的取值，因此核心连接无需字段布局、guard bit 或借位记账。最小核心与各编码的并排对比说明了读者和实现者需要验证什么。这些是由代码及其不变量支持的设计层面优势，而不是对程序员生产率的对照实验。
+  \item \textbf{完整验证、消融与边界。} 在一个包含 12{,}288 个合法摆放和 1{,}103 个可达目标的实例上，我们在全部可达目标上验证精确性，并在相同摆放表上比较素数积与 32 进制打包、guard-bit（SWAR）64 进制打包及元组键。在未缓存查询中，最强替代方案相对素数积的配对中位比为 1.22$\times$，未过滤打包编码为 1.94$\times$。结构分析区分了整数打包、过滤选择性和键宽。随后我们区分常被统称为“下界”的四个概念：表大小、缓存 API 开销、冷启动导入成本以及未缓存 MITM 工作量。素数积并非前三个概念的必要条件；对第四个概念，替代方案同样精确，并共享 MITM 结构。该提升是优化与概念简化，而不是可行性或下界的先决条件。
+  \item \textbf{现有技术定位。} 一次有目标的检索（附录~\ref{app:search}）在字母异位词索引和拼图求解的精确覆盖算法中找到了素数积多重集键，但没有找到把整除过滤 MITM 与多重集目标摆放结合的论文。我们不对编码本身主张优先权。
+\end{enumerate}
+
+第~\ref{sec:model} 节定义模型与评估实例。第~\ref{sec:lift} 节引入素数积（阶段一）；第~\ref{sec:algorithm} 节把其恒等式转化为优化连接（阶段二）；第~\ref{sec:human} 节考察理解与实现（阶段三）。第~\ref{sec:ablation} 节验证并基准测试该优化，界定其在性能极限中的作用；第~\ref{sec:related} 节把工作放在现有技术中定位；第~\ref{sec:threats} 节和第~\ref{sec:conclusion} 节分别讨论局限与结论。
+
+\section{问题模型与评估实例}
+\label{sec:model}
+
+第一步是明确被编码的对象以及用于检验编码的实例。
+
+\subsection{计数向量与摆放系统}
+令 $m\ge 1$ 为受限类型的数量。\emph{计数向量}为 $\mathbf c=(c_0,\ldots,c_{m-1})\in\mathbb N^m$，其中 $\mathbb N=\{0,1,2,\ldots\}$，并用 $\mathbf 0$ 表示全零向量。当对所有 $i$ 都有 $a_i\le t_i$ 时，记 $\mathbf a\le\mathbf t$，并使用逐分量加法。
+
+\begin{definition}[多重集目标块摆放]
+\label{def:mtpp}
+一个摆放实例由以下对象组成：有限块集合 $\mathcal O$，带有拼块使用单射约束的有限拼块集合 $\mathcal T$，以及每个块 $q$ 和每个合法拼块—朝向配置 $x_q$ 对应的特征向量 $f(x_q)\in\mathbb N^m$，记录该配置暴露的每种可见类型的单元格数。一个合法摆放是每个块取一个配置组成的元组 $x$，并满足拼块使用约束。其特征向量为 $f(x)=\sum_q f(x_q)$。对于目标 $\mathbf t\in\mathbb N^m$，查询返回
+\[
+  \mathcal S(\mathbf t)=\{x:\ x\text{ 合法且 }f(x)=\mathbf t\}.
+\]
+\end{definition}
+
+若某特征类型只用于记录暴露的空单元格，则可将其从受约束向量中省略（等价地，空单元格权重为 $1$，不影响任何计数）。当允许空单元格且目标只约束非空类型时，这种做法是合适的，本文实例即如此。
+
+\subsection{评估所用实例}
+\label{sec:instance}
+评估实例是一个由商业单人游戏重建的四块模板拼图：SmartGames 的 \emph{Hide \& Seek Safari}（包装名为 \emph{Safari Hide \& Seek}；SKU SG 101，2005，设计者 Raf Peeters）\cite{smartgamesSafari2005,peetersHideSeek}。该商业拼图在一块 $6\times 6$ 动物棋盘上使用四块镂空模板；设计者笔记报告 3,072 个摆放和 48 个挑战，存档包装标明单人、7--99 岁 \cite{peetersHideSeek,smartgamesSafari2005}。仅旋转的重建复现了该配置：朝向数为 $4,2,4,4$，因此有 $24\times128=3{,}072$ 个摆放，且目标 $\mathrm{G}^5$ 有唯一解。为扩大查询集，本文评估实例加入了反射：二面体轨道大小变成 $8,2,4,8$，得到 $24\times512=12{,}288$ 个合法摆放，以及具有 13 个解的默认目标 $(3,1,1,2,1)$。这一扩展是刻意为之；它并不是对商业挑战集的陈述。
+
+$6\times 6$ 棋盘划分为四个 $3\times 3$ 象限。跟踪五种暴露的动物类型，助记字母为 E、L、Z、G、R，另计空单元格。四块 $3\times 3$ 模板分别有 $3,2,2,2$ 个开口；旋转和反射分别生成 $8,2,4,8$ 个不同的开口掩码，四个形状轨道之间两两不相交（共 22 个不同掩码）。一个合法摆放把四块模板双射地分配到四个象限，并为每块选择一种朝向，故共有 $4!\times(8\cdot2\cdot4\cdot8)=24\times512=12{,}288$ 个合法摆放。表~\ref{tab:instance} 汇总了来源、扩展以及本文所用且经独立验证的事实。
+
+\paragraph{来源说明。}
+作者约在 2010 年接触到该游戏，后来把它用作面试题，并于 2016 年写出第一个 Python 求解器；素数积编码是在进行现有技术检索之前独立做出的实现选择。这是起源历史，不是优先权主张。
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{评估实例与经独立验证的事实。商业来源数字取自游戏参考文献 \cite{smartgamesSafari2005,peetersHideSeek}；其余计数来自第~\ref{sec:case} 节所述的公开工件及其独立验证器，而不是某个求解器的内部表。}
+\label{tab:instance}
+\begin{tabular}{@{}p{0.40\linewidth}p{0.50\linewidth}@{}}
+\toprule
+项目 & 取值 \\
+\midrule
+商业来源 & SmartGames \emph{Safari Hide \& Seek}，SG 101（2005）；四块模板，仅旋转摆放 3{,}072 个，48 个挑战，单人 \cite{smartgamesSafari2005,peetersHideSeek} \\
+评估扩展 & 加入反射：$24\times(8\cdot2\cdot4\cdot8)=12{,}288$ 个合法摆放；1{,}103 个可达目标 \\
+受限类型 & $m=5$：E、L、Z、G、R；素数 $2,3,5,7,11$；空单元格权重 $1$ \\
+棋盘与模板 & $6\times6$ 棋盘分为四个 $3\times3$ 象限；四块 $3\times3$ 模板 \\
+每块开口数 & $3,2,2,2$（每个摆放共 9 个） \\
+不同朝向数（D4 轨道） & $8,2,4,8$；22 个掩码；轨道两两不相交 \\
+合法摆放数 & $24\times512=12{,}288$ \\
+可达目标向量数 & $1{,}103$ 个不同计数向量 \\
+默认目标与编码 & $(3,1,1,2,1)$；$T=2^3\cdot3\cdot5\cdot7^2\cdot11=64{,}680$ \\
+默认目标解数 & 13；象限分配重数 $2,8,3$ \\
+各目标的解数分布 & 122 个目标有唯一解；最大值为 78 \\
+所有摆放的可见动物数 & 最小 3；最大 9；直方图见附录~\ref{app:verify} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+默认目标为 $\mathbf t=(3,1,1,2,1)$，要求八个动物。由于每个摆放恰好暴露九个单元格，每个默认目标解都恰好暴露一个空单元格；这是必然的，不是统计结果。附录~\ref{app:verify} 用一个不使用素数积的独立枚举验证了这些事实。
+
+\section{引入素数积}
+\label{sec:lift}
+
+这是叙事线索的第一阶段：我们引入素数积表示，并准确记录它保持了计数向量的哪些操作。
+
+固定前 $m$ 个素数 $p_0=2,p_1=3,\ldots$，并按式~\eqref{eq:phi} 定义 $\varphi$。令 $P_m=\prod_{i<m}p_i^{\mathbb N}$ 为所有素因子都属于 $\{p_0,\ldots,p_{m-1}\}$ 的正整数集合。
+
+\begin{lemma}[幺半群同态与单射性]
+\label{lem:monoid}
+对所有 $\mathbf a,\mathbf b\in\mathbb N^m$，有 $\varphi(\mathbf a+\mathbf b)=\varphi(\mathbf a)\varphi(\mathbf b)$。映射 $\varphi$ 是单射，其像恰为 $P_m$；因此它是从 $({\mathbb N^m},+,\mathbf 0)$ 到 $(P_m,\times,1)$ 的幺半群同构。
+\end{lemma}
+\begin{proof}
+同态恒等式由 $p_i^{a_i+b_i}=p_i^{a_i}p_i^{b_i}$ 得到。若 $\varphi(\mathbf a)=\varphi(\mathbf b)$，则对该公共整数的唯一素分解，每个 $p_i$ 的指数既等于 $a_i$ 又等于 $b_i$，故 $\mathbf a=\mathbf b$。反之，任何 $P_m$-光滑正整数的唯一分解为 $\prod_i p_i^{c_i}$，它就是某个唯一 $\mathbf c\in\mathbb N^m$ 的 $\varphi(\mathbf c)$。
+\end{proof}
+
+\begin{lemma}[序嵌入]
+\label{lem:order}
+对所有 $\mathbf a,\mathbf t\in\mathbb N^m$，
+\[
+  \mathbf a\le\mathbf t
+  \iff \varphi(\mathbf a)\mid\varphi(\mathbf t)
+  \iff T\bmod \varphi(\mathbf a)=0,
+\]
+其中 $T=\varphi(\mathbf t)$。当这些条件成立时，
+\[
+  \frac{\varphi(\mathbf t)}{\varphi(\mathbf a)}
+  =\prod_i p_i^{t_i-a_i}
+  =\varphi(\mathbf t-\mathbf a).
+\]
+\end{lemma}
+\begin{proof}
+由唯一分解，$v_{p_i}(\varphi(\mathbf a))=a_i$，$v_{p_i}(T)=t_i$。一个整数整除另一个整数，当且仅当前者的每个素因子指数都不超过后者相应指数，因此 $\varphi(\mathbf a)\mid T$ 等价于对所有 $i$ 都有 $a_i\le t_i$。商公式由指数运算法则直接得到。
+\end{proof}
+
+\begin{corollary}[精确过滤与精确残差]
+\label{cor:exact}
+设目标为 $\mathbf t$，其编码为 $T=\varphi(\mathbf t)$；设 $\mathbf a$ 为部分摆放的计数向量。则 $\varphi(\mathbf a)\mid T$ 成立，当且仅当部分计数可以扩展为 $\mathbf t$（既无假阳性也无假阴性）。对每个可行部分摆放，$T/\varphi(\mathbf a)$ 是唯一残差向量 $\mathbf t-\mathbf a$ 的编码，因此无需解码即可直接用作哈希键。
+\end{corollary}
+
+\paragraph{手算小例子。}
+对默认目标 $T=64{,}680$，假设某个部分配置暴露两个 E 和一个 L，其编码为 $P=2^2\cdot3=12$。由于 $12\mid 64{,}680$，该部分摆放通过过滤，商为 $64{,}680/12=5{,}390=2\cdot5\cdot7^2\cdot11$，这正是残差计数 $(1,0,1,2,1)$ 的编码。查询时不需要解码向量或逐字段比较。
+
+这些就是优化所使用的事实。第~\ref{sec:algorithm} 节把它们转化为 MITM 连接规则。第~\ref{sec:human} 节随后比较素数积表示与位置编码，并说明每种替代方案要求实现者维护什么。
+
+\section{优化中途相遇连接}
+\label{sec:algorithm}
+
+这是第二阶段：第~\ref{sec:lift} 节的恒等式成为连接规则。在不改变 MITM 分解的前提下，有以下四条优化：（i）每个半配置的乘积只预计算一次；（ii）只有当右半配置的乘积整除目标时才插入它；（iii）只有当左半配置的乘积整除目标时才探测它，并把商 $T/P_\ell$ 作为所需右半键；（iv）把去重推迟到输出摆放阶段，因为可行性检验已经拒绝不可能的半配置。我们陈述所得过程，证明其正确，然后界定其代价。
+
+\subsection{预计算与查询过程}
+把块分为左半 $L$ 和右半 $R$。对每个合法左半配置 $\ell$，令其计数向量为 $\mathbf a_\ell$，并令 $P_\ell=\varphi(\mathbf a_\ell)$。对每个合法右半配置 $r$，令其计数向量为 $\mathbf b_r$，并令 $P_r=\varphi(\mathbf b_r)$。在带拼块使用约束的块摆放中，并非每个左半配置都与每个右半配置兼容：两半使用的拼块集合必须不相交。实现按兼容类对右半配置分组（此处为分配到两个右象限的形状有序对），每个类存储一个哈希表。对于给定类中的左半配置，只查询匹配的右半表。
+
+算法~\ref{alg:ppm} 给出查询过程。第一个循环为目标 $T$ 构建右半哈希表：只有当 $P_r\mid T$ 时才插入右半配置。第二个循环扫描兼容的左半配置；只有当 $P_\ell\mid T$ 时才考虑左半配置，并计算互补键 $T/P_\ell$。匹配结果经物理掩码签名去重后输出，因为如果两个形状共享同一朝向掩码，不同的带标签分配原则上可能表示相同的暴露单元格。在评估实例中四个掩码轨道两两不相交，因此该去重只是安全网，并非实际起作用的过滤器。
+
+\begin{algorithm}[H]
+\caption{面向多重集目标 $\mathbf t$（编码 $T=\varphi(\mathbf t)$）的素数积 MITM 查询}
+\label{alg:ppm}
+\begin{algorithmic}[1]
+\Require 预先计算的各兼容类 $c$ 的左表 $\mathcal L_c$；右表 $\mathcal R_c$，元素为 $(\mathbf b_r,P_r)$
+\Ensure 所有满足 $f(x)=\mathbf t$ 的合法摆放 $x$，且无物理重复
+\State $H\gets$ 从兼容类 $c$ 到哈希表的空映射
+\ForAll{兼容类 $c$}
+  \State $D_c\gets$ 空哈希表 \Comment{该类的右半表}
+  \ForAll{$r\in\mathcal R_c$}
+    \If{$T\bmod P_r=0$}
+      \State 将 $r$ 插入桶 $D_c[P_r]$ \Comment{精确可行性过滤}
+    \EndIf
+  \EndFor
+  \If{$D_c$ 非空} $H[c]\gets D_c$ \EndIf
+\EndFor
+\State $\mathit{seen}\gets\emptyset$;\quad $\mathit{out}\gets[]$
+\ForAll{定义了 $H[c]$ 的兼容类 $c$}
+  \ForAll{$\ell\in\mathcal L_c$}
+    \If{$T\bmod P_\ell=0$}
+      \State $K\gets T/P_\ell$ \Comment{精确残差编码}
+      \If{$K\in H[c]$}
+        \ForAll{$r\in H[c][K]$}
+          \State $\sigma\gets$ $(\ell,r)$ 的物理掩码签名
+          \If{$\sigma\notin\mathit{seen}$}
+            \State 将 $\sigma$ 加入 $\mathit{seen}$；把 $(\ell,r)$ 追加到 $\mathit{out}$
+          \EndIf
+        \EndFor
+      \EndIf
+    \EndIf
+  \EndFor
+\EndFor
+\State \Return $\mathit{out}$
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{正确性}
+\begin{theorem}[可靠性与完备性]
+\label{thm:correct}
+对每个目标 $\mathbf t\in\mathbb N^m$，算法~\ref{alg:ppm} 终止，并且恰好返回满足 $f(x)=\mathbf t$ 的所有合法摆放 $x$，既没有虚假摆放，也没有遗漏物理摆放。
+\end{theorem}
+\begin{proof}
+令 $x=(\ell,r)$ 为兼容类 $c$ 中的合法摆放，其半向量为 $\mathbf a_\ell$ 和 $\mathbf b_r$，于是 $f(x)=\mathbf a_\ell+\mathbf b_r$。记 $P_\ell=\varphi(\mathbf a_\ell)$，$P_r=\varphi(\mathbf b_r)$，$T=\varphi(\mathbf t)$。
+
+\emph{可靠性。} 假设算法为类 $c$ 输出了 $(\ell,r)$。则 $T\bmod P_\ell=0$，$K=T/P_\ell$，且 $r$ 被插入到 $H[c][K]$，所以 $P_r=K$ 且 $T=P_\ell P_r$。由引理~\ref{lem:monoid}，$P_\ell P_r=\varphi(\mathbf a_\ell+\mathbf b_r)$，再由单射性得 $\mathbf a_\ell+\mathbf b_r=\mathbf t$。因此 $f(x)=\mathbf t$。去重步骤只删除同一物理摆放的重复签名，因此不会引入非解。
+
+\emph{完备性。} 令 $x=(\ell,r)$ 为任一满足 $f(x)=\mathbf t$ 的合法摆放。则 $\mathbf a_\ell\le\mathbf t$，$\mathbf b_r\le\mathbf t$。由引理~\ref{lem:order}，$P_r\mid T$，因此 $r$ 被插入到 $D_c[P_r]$。同样 $P_\ell\mid T$，所以左循环访问 $\ell$，并由引理~\ref{lem:order} 及等式 $P_\ell P_r=T$ 计算 $K=T/P_\ell=P_r$。于是 $r\in H[c][K]$，该配对进入输出考虑。它的物理签名要么是新的，此时输出该物理摆放；要么已经存在，此时同一物理摆放此前已经输出。因此每个不同的物理解都出现在输出中。终止性是直接的，因为所有循环都遍历有限预计算集合。
+\end{proof}
+
+\subsection{复杂度}
+令 $N_R=\sum_c|\mathcal R_c|$ 为右半配置总数，$N_L=\sum_c|\mathcal L_c|$ 为左半配置总数。阶段 1 对每个右半配置做一次整除检验，并至多做 $N_R$ 次字典插入。阶段 2 对每个左半配置做一次整除检验，并至多做 $N_L$ 次字典查找。在固定 $m$ 且键为一个机器字长的 word-RAM 模型下，每次算术或哈希操作都是 $O(1)$；在期望 $O(1)$ 次哈希操作下，查询的期望时间为 $O(N_L+N_R+|\text{输出}|)$，主要辅助空间为右半表的 $O(N_R)$ 个表项（元组键为 $O(N_R m)$ 个分量，另加输出和已见集合）。在评估实例中，可达目标上的素数积最多 26 位，因此 CPython 中每次乘法、取模和除法都作用于单个机器尺度字。朝向掩码和各象限乘积的预计算与目标无关。若不使用 MITM，则需要逐个单元格测试 $N_{\mathrm{full}}$ 个合法摆放，代价为 $O(N_{\mathrm{full}}\cdot h)$，其中 $h$ 为开口数。在评估实例中，$N_R=N_L=336$ 个半配置覆盖全部四块摆放（$N_{\mathrm{full}}=12{,}288$），在任何算术节省之前就把每次查询的候选集缩小了一个数量级以上。更一般地，若 $m$ 可变或键超过一个机器字，则每种变体都要对 $m$ 分量或 $B$ 位键支付逐候选算术代价 $A(m,B)$（元组构造、哈希和比较为 $O(m)$；打包键或素数键为大整数代价），从而期望时间为 $O((N_L+N_R)A(m,B)+|\text{输出}|)$。打包和元组替代方案共享 MITM 结构；在固定 $m$ 且键为一个机器字长时，它们也具有相同的 $O(N_L+N_R)$ 复杂度。它们与素数积的差别在于常数因子过滤代价、键宽和实现细节，而不在于扫描的半配置数量。
+
+\section{理解与实现}
+\label{sec:human}
+
+这是叙事线索的第三阶段。这里的问题不是能否用素数积编写连接代码——第~\ref{sec:algorithm} 节已经做到——而是该表示让读者和实现者不必同时在头脑中维护什么。以下观察属于设计层面。它们由算法~\ref{alg:ppm}、工件参考求解器的结构以及表~\ref{tab:human} 的显式对比支持；它们不是来自理解力或程序员生产率的对照研究。我们还要界定该表示在哪些部分仍然适合手算（第~\ref{sec:hand} 节）。
+
+\subsection{一种表示，三种角色}
+在素数积连接中，目标 $T$、每个部分积 $P$ 和每个残差键 $K$ 都是同一映射 $\varphi$ 的取值。可行性是命题 $T\bmod P=0$；残差是 $T/P$；匹配是一个部分积与该商相等。每个量都是同样形式的单个整数：部分积既是可行性证书又是哈希键，其商是互补键。解释和程序遵循同样的四步——转换目标、乘以半配置的可见单元格、检验整除性、相除并比较——过程中不需要在任何表示之间转换数值。
+
+这种负担比初看时更窄。位置编码或打包编码当然也可以精确使用，但其连接还必须解释哪些位属于哪个字段、借位如何跨字段传播，或者 guard bit 如何检测借位。元组编码避免了位布局，但其残差是普通的向量差：某个坐标可能变为负数，正确性依赖于一个事实：不存在含负坐标的右半键。素数积表述只有一个不变量 $P\mid T$，唯一分解把它直接与引理~\ref{lem:order} 的指数不等式联系起来。被拒绝的部分配置有具体见证——$P$ 中某个素数的指数超过 $T$ 中相应指数；被接受的部分配置则无需解码就得到精确残差。
+
+重点不是某种表示是唯一可证明正确的表示，而是素数积版本使证明对象与运行时对象保持同一。同一种表示既提供插入哈希表的整数，也提供用取模运算符检验的部分积，以及用作查找键的商。
+
+\subsection{最小实现核心}
+参考实现是公开工件 \cite{li2026hideandseek} 中的 \texttt{solve\_final.py} 求解器。它遵循算法~\ref{alg:ppm}，并按第一个右半形状进行嵌套分组，因此可以跳过整组朝向；围绕循环，它增加了目标解析器、阶段缓存和完整结果缓存，并执行算法~\ref{alg:ppm} 规定的输出去重。这些增加是连接周围的工程改进，不改变编码。若省略兼容类、去重和缓存，Python 中的过滤核心短到可以一次读完：
+
+\begin{verbatim}
+def join(T, right, left):
+    table = {}
+    for P, item in right:
+        if T % P == 0:
+            table.setdefault(P, []).append(item)
+    out = []
+    for P, item in left:
+        if T % P == 0:
+            out.extend(table.get(T // P, ()))
+    return out
+\end{verbatim}
+
+这里 \texttt{right} 和 \texttt{left} 是（部分积，摆放记录）对的列表，\texttt{T} 是目标编码。第一个循环在分配哈希表槽位之前应用精确过滤；第二个循环在查找之前应用相同过滤，并直接把商用作所需右半键。打包替代方案用字段算术取代整除检验和商：32 进制打包依赖无借位残差及其宽度条件，而 guard-bit 打包增加偏移、减法、掩码和比较。完整的素数积求解器增加了上述与问题相关的兼容分组和输出去重；这些内容见算法~\ref{alg:ppm}，与在素数键、打包键和元组键之间如何选择无关。
+
+\subsection{各编码要求实现者维护什么}
+表~\ref{tab:human} 从编写或审查连接的人的角度重述四种编码。最重要的列不是公式长度，而是为保持精确性必须同时成立的不同事实数量。
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{各编码要求实现者保持正确的内容。失败模式是审查者应当测试的内容；素数积行的溢出警告在任意精度算术中不再存在。}
+\label{tab:human}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.16\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}>{\raggedright\arraybackslash}p{0.27\linewidth}>{\raggedright\arraybackslash}X@{}}
+\toprule
+编码 & 过滤与残差 & 必须维护的内容 & 失败模式 \\
+\midrule
+素数积 & $T\bmod P=0$；$T/P$ & 类型到素数的表；部分编码既是证书又是键；商是补数 & 固定宽度溢出（此处未达到：最大 26 位） \\
+packed32 & 无；$T-P$（仅在宽度条件下精确） & 五个字段位置；基数 $32>2\cdot 9$，因此借位不会落入合法数字范围 & 基数过小或宽度界错误 \\
+packed64+SWAR & $((T+\mathrm{GUARD})-P)\mathbin{\&}\mathrm{GUARD}=\mathrm{GUARD}$；$T-P$ & 六位字段、guard bit 位置、偏移目标、掩码 & guard 位置或宽度错误；跨字段溢出 \\
+元组 & 无；逐元素减法 & 坐标顺序和元数；分配并比较五个分量 & 坐标顺序或元数不匹配 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+四种编码都精确，且都能写进简短过程；不同之处在于审查者必须信任什么。对素数积，证明是唯一分解以及第~\ref{sec:lift} 节的两个指数恒等式。对元组，精确性是直接的，但每个候选都要分配并比较五个分量。打包变体处于两者之间：32 进制打包需要一个宽度论证，说明借位不会与合法坐标混淆；guard-bit 打包还需要该论证，以及在每个字段中正确放置掩码。在工件历史中，早期一个 5 进制打包求解器曾受进位错误影响；对于这些计数，选择 32 进制或 64 进制消除了该特定失败模式，而 SWAR 仍需要 guard-bit 不变量。
+
+素数积表示也有自己的失败模式：在固定宽度算术中，乘积溢出会把整除性变成概率性检验而不是精确检验。在本实例中，最大可达编码为 53{,}805{,}675（26 位），因此 32 位无符号整数和 64 位整数都是安全的，而 CPython 的任意精度整数从构造上消除了该问题。因此，我们说素数积更容易解释和实现，是指它需要同时维护的相互作用不变量更少，并且上述三种角色有统一的规范整数形式——而不是说它是唯一能正确实现的表示，也不是说它普遍更优。
+
+\subsection{这种表示何时不再是简单选择}
+素数积编码并非普遍更优。对于 $m$ 种类型共 $S$ 个暴露单元格，素数编码至多为 $\prod_{i<m}p_i^{c_i}\le p_{m-1}^{S}$，因此其位长至多为 $S\log_2 p_{m-1}$；而固定宽度打包编码大约需要 $m\lceil\log_2(S_{\max}+1)\rceil$ 位。当 $m$ 小而 $S$ 大时（例如在很小字母表上的单个长词），固定宽度打包或混合进制编码可能比素数积更窄、更快。当 $m$ 大且计数稀疏时，素数索引的对数增长可使素数编码相对紧凑，前提是具备任意精度整数。在固定宽度语言中，溢出会把素数积变成概率哈希而不是精确编码，如前所述，Andersen 在 64 位字母异位词键的工作中也强调了这一点 \cite{andersen2026anagram}。在这些情形下，只要整数足够宽，素数积仍然精确，但它不再自动是最清晰或最窄的编码，实现选择应当重新评估。
+
+\subsection{手算能力：算术层，而非搜索层}
+\label{sec:hand}
+
+对于如此小的表示，一个自然的问题是：只用纸和笔还能保留多少计算？答案要区分为编码算术与枚举两部分。
+
+\paragraph{适合手算的层。}
+用相应素数标记每个被跟踪的单元格。一个配置的编码是其开口下各标记的乘积，目标编码是目标重数的乘积。对默认目标，$T=2^3\cdot3\cdot5\cdot7^2\cdot11=64{,}680$，由八个素因子、七次小乘法组成。最多九个暴露单元格的部分积至多有九个素因子，因此至多需要八次小乘法。可行性检验不需要长除法：从目标的素因子多重集中划去部分配置的素因子多重集即可。在手算例子中，$P=2^2\cdot3$ 从 $T$ 中消去，剩下 $2\cdot5\cdot7^2\cdot11=5{,}390$，它既是 $P\mid T$ 的证书，也是残差键。如果目标以十进制整数而非计数向量给出，用 $2,3,5,7,11$ 试除即可恢复其分解；计数向量才是自然的手算输入。
+
+\paragraph{搜索层。}
+组合工作量则是另一回事。实例有 22 个不同朝向掩码和四个象限，因此有 $4\times22=88$ 个象限乘积，每个由两个或三个素数相乘。这是一张现实的手算表。把象限组合成半配置，每侧得到 $N_L=N_R=336$ 个乘积，每个由四到五个素数相乘；手工构建两张表虽然概念上机械，却冗长且容易出错。对默认目标，218 个右半配置和 156 个左半配置通过过滤，因此手工连接需要形成 156 个商，并与 218 个右半键匹配。在全部 1{,}103 个可达目标上，检查每个已存半配置在任何查找之前就要提出 $2\cdot336\cdot1{,}103=741{,}216$ 个可行性问题，这还没有计入可跳过整组朝向的分组；枚举完整摆放则要检查 12,288 个配置。
+
+\paragraph{结论。}
+素数积使编码、每次单独的可行性检验以及残差计算都可以手算；有预备表时，它也使得单目标的连接可以在纸上检查。它并没有使搜索的大部分变得可手算。MITM 分解把 12,288 个完整摆放缩减为每侧 336 个半配置，但每个目标仍有数百个候选，完整评估仍有数十万个。因此，纸笔使用最适合追踪、检查和解释算法，而不是代替其枚举。
+
+\section{评估：验证与消融}
+\label{sec:ablation}
+
+本节检验该优化并标出其边界。先在实例上验证完整解集，再测量四种编码，分离结构性因素，并追问素数积是否是最终性能下限的必要条件。证据支持阶段二，并界定阶段三设计层面论断的范围；它不增加新的代数命题。
+
+\subsection{实例上的完整验证}
+\label{sec:case}
+
+验证使用第~\ref{sec:instance} 节的完整实例。为避免循环验证，工件包含一个独立验证器，它从规则重新推导实例，逐个单元格枚举所有摆放而不使用素数积，并比较完整的物理摆解集。其五项检查汇总于表~\ref{tab:verify}，完整输出见附录~\ref{app:verify}。此外，我们的消融脚本用相同的摆放表重新实现素数积、32 进制打包、guard-bit 64 进制打包和元组 MITM 求解器，并对每个可达目标比较完整解集（元组在确定性样本上比较）。所有比较均通过。
+
+\begin{table}[H]
+\centering
+\small
+\caption{独立验证结果。完整输出见附录~\ref{app:verify}。}
+\label{tab:verify}
+\begin{tabular}{@{}p{0.06\linewidth}p{0.45\linewidth}p{0.41\linewidth}@{}}
+\toprule
+检查 & 验证内容 & 结果 \\
+\midrule
+P1 & 朝向表是完整 D4 轨道并满足轨道—稳定子关系；形状轨道两两不相交 & 大小 $8,2,4,8$；稳定子 $1,4,2,1$；$|O|\cdot|\mathrm{Stab}|=8$；22 个不相交掩码；通过 \\
+P2 & 素数编码在 $[0..9]^5$ 上单射；所有可达乘积都能分解回合法向量 & 100{,}000 个向量给出 100{,}000 个不同乘积；通过 \\
+P3 & 独立枚举所有合法摆放和可达目标 & 12{,}288 个物理不同摆放；1{,}103 个目标；通过 \\
+P4 & 11 个求解器与独立参考在全部目标上的完整物理解集 & 1{,}103 个目标；全部相等；默认目标有 13 个解；通过 \\
+P5 & 极小性事实与极值目标 & 最少可见动物 3 个；122 个唯一解目标；最多 78 个解；通过 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{过滤选择性。}
+每半有 $336$ 个形状对/朝向配置。在 $1{,}103$ 个可达目标上，Q23 右半整除过滤器平均保留 $336$ 个配置中的 $91.75$ 个（$27.31\%$），Q01 左半过滤器平均保留 $59.01$ 个（$17.56\%$）。对默认目标，$336$ 个右半配置中有 $218$ 个通过，$336$ 个左半配置中有 $156$ 个通过。因此，精确过滤器在右端候选占用哈希表槽位、左端候选被查找之前，平均分别拒绝了 $72.7\%$ 和 $82.4\%$ 的候选。这就是接下来测得的常数因子优势的来源。
+
+\subsection{实验设置}
+所有实验均在 AMD Ryzen 7 7840H（8 核、16 逻辑处理器）上运行 Windows 11（build 26300），使用 CPython 3.14.5。消融计时使用纯 Python：尽管工件中存在编译后的 \texttt{.pyd} 扩展，消融脚本显式地从源代码加载 \texttt{solve\_final.py}，四种 MITM 实现都是纯 Python。工件的配套下界脚本则不同，它会导入遮蔽源代码的 \texttt{.pyd} 扩展来运行 \texttt{final}、\texttt{rapid} 和 \texttt{v6}；使用编译数值的地方会单独注明。计时为单进程墙钟测量；解析和缓存调用取七次最佳值，未缓存 MITM 调用对每个目标取五轮交错测量的最佳值；未缓存基准对每次查询都包含右表构建和左端探测，没有结果缓存或阶段缓存。论文附带的消融代码在完全相同的摆放表上实现四种编码：
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item \textbf{素数积（prime）：}素数积、整除过滤、商残差（算法~\ref{alg:ppm}）；
+  \item \textbf{packed64+SWAR：}计数打包在 6 位字段中（5 个计数位加 1 个 guard bit），逐分量 $\le$ 用 $((T+\mathrm{GUARD})-P)\,\&\,\mathrm{GUARD}=\mathrm{GUARD}$ 检验，残差为 $T-P$；
+  \item \textbf{packed32：}计数打包在 5 位字段中，无过滤，残差为 $T-P$；基数 $32>2\cdot 9$ 保证任何借位产生的数字至少为 $22$（在最坏情况下有传入借位时为 $32-9-1$），不可能等于合法半向量数字（$\le 9$），因此未过滤连接仍然是精确的；
+  \item \textbf{元组（tuple）：}Python 五元组，无过滤，逐元素减法。
+\end{itemize}
+每种方法都在全部 $1{,}103$ 个可达目标上与素数积求解器核对（packed32 和 packed64+SWAR），或在确定性的 39 目标样本上核对（元组）；未发现差异。元组变体从构造上就是精确的：右表以精确的右元组为键，左端探测计算逐分量差 $\mathbf t-\mathbf a_\ell$。元组相等当且仅当所有坐标相等，而负的残差坐标不可能等于非负的右半键，因此元组连接既无假阳性也无漏解。因此，39 目标运行只是实现检查，不是精确性主张的基础。
+
+\subsection{目标解析}
+表~\ref{tab:hot}（A 栏）报告把五项目标字典转换为相应表示的成本。幂运算（$p^c$）比预计算幂查找慢，但一旦使用查找表，素数解析（$0.600~\mu\mathrm{s}$）就与打包解析（32 进制 $0.588~\mu\mathrm{s}$；同一轮中 64 进制为 $0.519~\mu\mathrm{s}$）和元组构造（$0.550~\mu\mathrm{s}$）相当。当默认目标硬编码时，完全不发生解析。这对下界讨论很重要：“$\text{字典}\to\text{乘积}$”的成本是某个解析器实现的成本，不是普遍下界；任何接收字典的 API 都必须遍历它，而遍历之后的算术只是很小的、依赖编码的常数。工件的下界脚本在报告自定义目标解析下限时，把字典遍历归入素数编码。该表把这些因素分开：遍历字典对所有编码都是共同的，而遍历后的算术并非素数积独有——32 进制打包解析为 $0.588~\mu\mathrm{s}$，64 进制打包为 $0.519~\mu\mathrm{s}$，元组构造为 $0.550~\mu\mathrm{s}$，而素数幂查找为 $0.600~\mu\mathrm{s}$。
+
+\begin{table}[t]
+\centering
+\small
+\caption{同一轮运行中的热路径与解析测量（每次调用 $\mu\mathrm{s}$；七次最佳，每行 100{,}000 次迭代）。A 栏把自定义五项字典转换为某种编码；B 栏测量 API 下限与缓存求解器。}
+\label{tab:hot}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\multicolumn{3}{@{}l}{\textbf{A 栏：仅目标解析}} \\
+操作 & & 时间（$\mu\mathrm{s}$） \\
+\midrule
+字典 $\to$ 素数积，幂运算 $p^c$ & & 0.749 \\
+字典 $\to$ 素数积，幂查找 & & 0.600 \\
+字典 $\to$ packed 32 进制，查找 & & 0.588 \\
+字典 $\to$ packed 64 进制，查找 & & 0.519 \\
+字典 $\to$ 五元组 & & 0.550 \\
+\midrule
+\multicolumn{3}{@{}l}{\textbf{B 栏：缓存 API 与下限见证}} \\
+操作 & & 时间（$\mu\mathrm{s}$） \\
+\midrule
+noop() & & 0.037 \\
+调用 + 参数 + 返回常量列表 & & 0.094 \\
+调用 + 参数 + 列表复制 & & 0.144 \\
+dict.get + 列表复制（缓存表下限） & & 0.179 \\
+\texttt{final.solve(None)}（素数积，缓存） & & 0.287 \\
+\texttt{final.solve(dict)}（素数积，缓存） & & 1.089 \\
+packed32 缓存，\texttt{None}（缓存） & & 0.217 \\
+packed32 缓存，dict（缓存） & & 0.933 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{未缓存 MITM 连接}
+表~\ref{tab:uncached} 和图~\ref{fig:uncached} 给出素数积的主要正面结果。在全部 $1{,}103$ 个可达目标上，带素数积过滤的 MITM 未缓存延迟中位数为 $80.8~\mu\mathrm{s}$（均值 $84.7~\mu\mathrm{s}$）。手工优化的 guard-bit 打包 MITM 在不使用素数积的情况下实现精确逐分量过滤，其中位数为 $98.0~\mu\mathrm{s}$（配对中位比 $1.22\times$）。未过滤的 32 进制打包为 $158.2~\mu\mathrm{s}$（$1.94\times$），元组向量为 $750.3~\mu\mathrm{s}$（$9.06\times$）。逐目标分布范围很宽（素数积 p10--p90：$46.2$--$128.3~\mu\mathrm{s}$），因为解多、通过过滤的部分配置多的目标要做更多哈希工作；但各编码在所有目标上的排序是一致的。
+
+\begin{table}[t]
+\centering
+\small
+\caption{全部 $1{,}103$ 个可达目标上每次查询的未缓存 MITM 延迟（五轮交错测量最佳；每次查询都构建并探测右表，无缓存）。比值是相对素数积的逐目标配对中位数之比。}
+\label{tab:uncached}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+编码 & 过滤 / 残差 & 中位数 & 均值 & p10--p90 & 配对比值 \\
+\midrule
+prime & 整除 / 商 & 80.8 & 84.7 & 46.2--128.3 & 1.00$\times$ \\
+packed64+SWAR & guard-bit $\le$ / 减法 & 98.0 & 102.4 & 58.0--150.3 & 1.22$\times$ \\
+packed32 & 无 / 减法 & 158.2 & 158.1 & 129.3--184.7 & 1.94$\times$ \\
+tuple & 无 / 逐元素减法 & 750.3 & 741.3 & 620.4--844.5 & 9.06$\times$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar,
+  bar width=20pt,
+  width=0.86\linewidth,
+  height=5.4cm,
+  ymin=0,
+  ymax=950,
+  ytick={0,200,400,600,800},
+  symbolic x coords={Prime, Packed64+SWAR, Packed32, Tuple},
+  xtick=data,
+  x tick label style={font=\small},
+  ylabel={未缓存中位延迟（$\mu$s）},
+  ylabel style={font=\small},
+  tick label style={font=\small},
+  nodes near coords,
+  nodes near coords style={font=\scriptsize, /pgf/number format/fixed, /pgf/number format/fixed zerofill=true, /pgf/number format/precision=1},
+  enlarge x limits=0.15,
+]
+\addplot[fill=blue!45, draw=blue!70!black] coordinates {
+  (Prime,80.8) (Packed64+SWAR,98.0) (Packed32,158.2) (Tuple,750.3)
+};
+\end{axis}
+\end{tikzpicture}
+\caption{$1{,}103$ 个目标上每次查询的未缓存 MITM 延迟中位数（线性纵轴；数值来自表~\ref{tab:uncached}）。最强精确替代方案的中位延迟是素数积过滤的 $1.22\times$，未过滤 32 进制打包为 $1.94\times$。}
+\label{fig:uncached}
+\end{figure}
+
+这一差距背后的机制可以从第~\ref{sec:case} 节的过滤选择性看出。素数积只用一次整除检验判断部分积是否整除目标；这既让右表中保留更少表项，也用一次操作跳过更多左端候选。guard-bit 打包替代方案用一次减法和掩码完成相同剪枝，但需付出 6 位字段布局和稍大键的代价，因此弥补了大部分但并非全部差距。未过滤的 32 进制变体在不做剪枝的情况下执行精确连接，所以对每个目标都存储全部 $336$ 个右半配置并探测全部 $336$ 个左半配置。元组向量完全避免算术打包，但要分配并比较五元组，因此慢大约一个数量级。
+
+\subsection{键长与空间界}
+表~\ref{tab:keys} 比较 $1{,}103$ 个可达目标编码的位长。区分 $1{,}103$ 个目标类所需的信息论下界为 $\log_2 1{,}103=10.11$ 位（最坏情况 11 位）。素数积编码从 4 位到 26 位，均值 15.85，中位数 16；32 进制打包从 2 位到 23 位，均值 19.63，中位数 21；64 进制打包从 2 位到 27 位，均值 23.21。因此，在这一分布上素数积编码平均更紧凑，但最坏情况比 32 进制打包大。所有这些编码都未达到 11 位信息下界，因为它们把向量映射到整数或固定字段空间，而不是只枚举可达类别。以任意单射编码为键的完整查找表仍然恰好需要 $1{,}103$ 个键；空间下界是 $1{,}103$ 个不同目标类的性质，而不是素数积的性质。
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{全部 $1{,}103$ 个可达目标上目标编码的位长。$1{,}103$ 个类的信息论下界为 $\log_2 1{,}103=10.11$ 位。}
+\label{tab:keys}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+编码 & 最小 & 中位 & 均值 & 最大 & 最大数值 \\
+\midrule
+prime & 4 & 16 & 15.85 & 26 & 53{,}805{,}675 \\
+packed base-32 & 2 & 21 & 19.63 & 23 & 5{,}276{,}704 \\
+packed base-64 & 2 & 25 & 23.21 & 27 & 84{,}152{,}384 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{编码与过滤的结构分解}
+\label{sec:structural}
+表~\ref{tab:structural} 是结构比较，不是计时表。它分离出四种被测编码同时改变的三个因素。第一，整数打包用单个整数取代五分量元组键；表~\ref{tab:keys} 的中位键宽分别为素数积 16 位、packed32 21 位、packed64 25 位。第二，提前过滤把可达目标上右表插入的期望数量从 336 降到平均 91.7（缩减 $3.66\times$），把左端探测从 336 降到 59.0（缩减 $5.69\times$）。第三，两种带过滤编码接受完全相同的候选集，因此它们的差异是常数因子算术与键宽差异：素数积使用一次整除检验和一个中位 16 位键的商，而 SWAR 使用 guard-bit 加法、减法、掩码和比较，中位键宽 25 位。未过滤对照组在每半接受全部 336 个候选；它们的差别只在键宽和残差操作。元组保留五个分量，因此要支付逐分量哈希和比较，而不是一次整数哈希。
+
+\begin{table}[htbp]
+\centering
+\small
+\caption{编码/过滤变体的结构代价指标。标为“对照”的两行是分解中使用的比较；其绝对计时留待以后完整重测。“保留数”是通过精确过滤的半配置平均数（每半 336 个；素数积与 SWAR 接受相同集合）。键宽是 $1{,}103$ 个可达目标上的中位数。}
+\label{tab:structural}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.245\linewidth}cc>{\raggedright\arraybackslash}X@{}}
+\toprule
+变体 & 提前过滤 & 右/左保留数 & 键与残差 \\
+\midrule
+prime & 整除 & 91.7 / 59.0 & 中位 16 位；商 \\
+prime 后置检查（对照） & 无 & 336 / 336 & 中位 16 位；下界商 + 乘积检查 \\
+packed64+SWAR & guard-bit & 91.7 / 59.0 & 中位 25 位；减法 \\
+packed64 无过滤（对照） & 无 & 336 / 336 & 中位 25 位；减法 \\
+packed32 & 无 & 336 / 336 & 中位 21 位；减法 \\
+tuple & 无 & 336 / 336 & 五个分量；逐元素减法 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+在单位代价 word-RAM 模型下，四种被测编码和两个结构对照具有相同的最坏情况 $O(N_L+N_R)$ 查询界和相同的 MITM 分解。上述结构因素预测常数因子差异的方向和大致大小：打包消除了逐分量哈希；提前过滤平均去掉了约 $72.7\%$ 的右端插入和 $82.4\%$ 的左端探测；素数积相对 SWAR 的剩余优势是更窄的中位键和更便宜的过滤表达式的常数因子组合。这些因素本身并不决定墙钟延迟，因为后者还依赖解释器、键分布和缓存效应；完整重测留待以后修订。
+
+\subsection{缓存查询下限与表示无关}
+\label{sec:cached}
+表~\ref{tab:hot} 的 B 栏给出了同一机器上明确的下限阶梯。一次空操作函数调用在本轮中约 $0.037~\mu\mathrm{s}$；接收一个参数并返回常量列表的调用为 $0.094~\mu\mathrm{s}$；带参数和列表复制的调用为 $0.144~\mu\mathrm{s}$；一次字典查找加列表复制为 $0.179~\mu\mathrm{s}$。在这一阶梯上，纯 Python 缓存素数积求解器对默认目标耗时 $0.287~\mu\mathrm{s}$，对自定义字典目标耗时 $1.089~\mu\mathrm{s}$。工件的下界脚本中，编译后的 \texttt{.pyd} 扩展对 \texttt{final} 生效，给出调用下限 $0.085~\mu\mathrm{s}$、查找加复制 $0.170~\mu\mathrm{s}$、默认缓存求解 $0.217~\mu\mathrm{s}$、自定义缓存求解 $0.725~\mu\mathrm{s}$；差异既反映普通微基准波动，也反映编译实现与纯 Python 实现的差别。
+
+两个事实表明素数积不是决定这些数值的因素。第一，默认路径从不计算 $\varphi$：它使用预计算常量编码并命中缓存，因此其纯 Python 的 $0.287~\mu\mathrm{s}$（或使用编译扩展的 $0.217~\mu\mathrm{s}$）完全由调用、查找和复制开销产生。第二，解析自定义字典时，素数积解析器耗时 $0.600~\mu\mathrm{s}$，与 32 进制打包解析器（$0.588~\mu\mathrm{s}$）和元组构造器（$0.550~\mu\mathrm{s}$）相当；自定义纯 Python 路径 $1.089~\mu\mathrm{s}$ 的其余部分是缓存查找、列表复制和函数开销。相同 API 的打包整数缓存在同一轮中对默认目标测得 $0.217~\mu\mathrm{s}$，对自定义字典目标测得 $0.933~\mu\mathrm{s}$。因此，缓存下限是 Python 调用/参数/查找/复制成本；任何表示都要支付它，素数积既没有本质地提高也没有降低它。
+
+\subsection{冷启动由导入主导，而非编码}
+\label{sec:cold}
+工件还测量了新进程冷启动（15 个子进程的中位数）。空模块导入在本机上耗时 $1.111~\mathrm{ms}$。最小 MITM 求解器 \texttt{tiny} 把 22 个朝向掩码、88 个象限素数积和 24 个排列作为字面量存储，导入时不进行任何计算，其导入耗时 $1.130~\mathrm{ms}$，首次自定义目标求解耗时 $0.337~\mathrm{ms}$，合计 $1.506~\mathrm{ms}$。其他变体从 $2.732~\mathrm{ms}$（\texttt{rapid}）到 $9.967~\mathrm{ms}$（\texttt{v6}），其中 \texttt{final} 为 $3.193~\mathrm{ms}$；在该轮运行中，工件的编译扩展遮蔽了 \texttt{rapid}、\texttt{v6} 和 \texttt{final} 的源代码，而 \texttt{tiny} 与 \texttt{ultra} 是纯 Python。这些数值是平台相关的经验下限（空模块导入是此处 CPython 的硬性低端），不是与运行时无关的下界。在 \texttt{tiny} 中，素数积只作为字面量数据出现；把这些字面量换成打包整数不会改变导入结构和首次求解算法。因此，编码也不是冷启动界限的组成部分。
+
+\subsection{素数积是必要的，还是只是方便的？}
+\label{sec:necessary}
+证据支持一个精确的回答：
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{对正确性和可行性：不必要。} packed64+SWAR、packed32 和元组求解器都是精确的；前两者在全部 $1{,}103$ 个目标上与素数积一致，元组求解器从其逐分量构造上精确，并在 39 目标实现检查中一致。去掉素数积只改变可行性和残差查找的表示，不改变问题是否可解。
+  \item \textbf{对渐近复杂度：不必要。} 四种变体都从相同的 $N_L+N_R$ 半配置表中取数；过滤降低了实际右表大小和探测次数，而未过滤变体存储并探测全部半配置。对固定 $m$ 和机器字长键，期望查询时间为 $O(N_L+N_R+|\text{输出}|)$；若 $m$ 增长或键超过一个机器字，所有变体都获得共同的逐候选因子 $A(m,B)$，给出 $O((N_L+N_R)A(m,B)+|\text{输出}|)$。素数积提升节省了过滤选择性和逐候选算术中的常数因子；它不改变 MITM 分解或半配置数量。
+  \item \textbf{对实际未缓存常数：是，但幅度有限。} 最强的手工调整 SWAR 打包替代方案中位延迟是素数积的 $1.22\times$，未过滤 32 进制打包为 $1.94\times$；若不用整数打包，元组向量为素数积中位数的 $9.06\times$。收益来自精确的单操作剪枝和紧凑的平均键，而不是不同的搜索空间。
+  \item \textbf{对最终下界：不必要。} 空间界由 $1{,}103$ 个可达目标固定；缓存查询下限由 Python 调用、字典遍历、查找和列表复制成本主导，依赖编码的算术只占很小部分；冷启动下限由模块导入主导。素数积在这些下界中都不是必要项。
+\end{itemize}
+简言之，素数积是有用的常数因子优化，也是使精确性变得透明的清晰方式，但它不是使最终下界可达到的要素。不使用它的实现是可能的，并且仍然精确。在本文测试的最强替代方案中，中位时间是素数积的 $1.22\times$（长约 $22\%$），代价是更复杂的 guard-bit 过滤器；未过滤打包键为 $1.94\times$，元组向量为 $9.06\times$。
+
+\section{相关工作与现有技术定位}
+\label{sec:related}
+
+在方法和评估就位之后，我们把素数积构造放到它所借鉴的文献中定位。先讨论编码本身，再讨论 MITM 结构和摆放场景。
+
+\subsection{素数积多重集编码}
+算术基本定理 \cite{hardy2008number} 给出了式~\eqref{eq:phi} 所依赖的唯一性。素数幂是哥德尔形式语法算术化的核心 \cite{godel1931ueber}；Tarau \cite{tarau2008declarative} 在一大类数据类型同构（包括有限多重集）中发展了基于素数的编码。Papadakis \cite{papadakis2021universal} 研究素数作为整数编码基的最优性；该分析关注整数表示，而不是 MITM 连接中的多重集键。在编程实践中，把分配给字母的不同素数相乘是构造无冲突字母异位词签名的著名方法：Scipython 在 2018 年发表了一篇关于用素数积检验字母异位词的短文 \cite{scipython2018anagram}，Andersen 在 2026 年的字母异位词索引文章描述了调整素数分配，使字典中每个词都能装入无冲突的 64 位键，同时明确指出溢出会把该构造变成普通哈希 \cite{andersen2026anagram}。在组合数学中，多元生成函数把计数向量编码为指数向量并提取系数 \cite{wilf1994generatingfunctionology}；在素数处求值与形式系数提取是不同的操作，但指数向量视角是标准的。
+
+不太标准的是在 MITM 连接中把\emph{整除}用作精确的逐分量 $\le$ 过滤器，并直接把整数商用作残差查找键。这是唯一分解的直接推论，也可能出现在未发表的竞赛编程笔记中；我们的检索没有找到该组合的正式论文。表~\ref{tab:prior} 总结了定位。因此，可辩护的新颖性主张是对这一组合在多重集目标摆放中的表述与评估，而不是素数编码、MITM 或精确覆盖本身。
+
+\subsection{中途相遇与向量子集问题}
+MITM 搜索是经典的。Horowitz 和 Sahni \cite{horowitz1974computing} 为划分和背包问题引入了拆分—列表方法；Schroeppel 和 Shamir \cite{schroeppel1981t} 给出了 NP 完全问题的时间—空间权衡；Diffie 和 Hellman \cite{diffie1977exhaustive} 在密码分析中使用了这一术语。子集和与多维背包一般是 NP 难的 \cite{karp1972reducibility,kellerer2004knapsack}。在所有这些工作中，连接谓词通常写成加法形式：左部分和 $s_L$ 需要右部分和 $t-s_L$。本文不改变 MITM 结构或其渐近复杂度，而改变约束对象的\emph{表示}：部分多重集不再用加法元组或打包和表示，而用 $\varphi(\mathbf c)$ 表示，连接条件成为乘法。由于有界非负向量也可以打包成单个加法整数，区别在于过滤能力、算术成本和实现简洁性，而不在复杂度类。
+
+\subsection{摆放、精确覆盖与计数拼图}
+精确覆盖要求选择一个集合子族，使每个元素恰好被覆盖一次。Knuth 的带跳舞链的算法 X（DLX）是此类拼图的标准回溯方法，包括多格骨牌铺砌和精确覆盖实例 \cite{knuth2000dancing,knuth2011taocp}。彩色精确覆盖等扩展保留次级项目和颜色，并在 \texttt{xcover} 等包中实现 \cite{rudge2026xcover}。我们的问题在约束上不同：单元格不必恰好覆盖一次（按构造，各模板占据不相交的象限），但若干暴露类型的\emph{计数}必须等于查询向量。这是多重集目标约束，而不是二值覆盖约束。一般计算背景还涉及约束规划 \cite{rossi2006handbook}、多维背包 \cite{kellerer2004knapsack} 以及拼图打包的复杂度 \cite{demaine2007jigsaw}。例如，Demaine 和 Demaine 把拼图、边匹配和多格骨牌打包与 NP 完全问题联系起来；这一类工作解释了为什么摆放拼图是测试实例的自然来源，但没有研究计数向量编码。
+
+本文使用的具体四块 $6\times6$ 动物模板实例是对一个商业拼图的重建，不是声称的新游戏。它是 SmartGames 的 \emph{Hide \& Seek Safari}（2005，SG 101），由 Raf Peeters 设计 \cite{smartgamesSafari2005,peetersHideSeek}；第~\ref{sec:instance} 节区分了商业的仅旋转配置与加入反射的评估实例。该游戏属于一大类镂空/摆放拼图：带有固定开口的模板放在棋盘上，检查暴露的符号。其商业来源解释了为什么有 48 个已发布挑战和固定的四块棋盘可供重建；算法问题与游戏来源无关。
+
+\begin{table}[H]
+\centering
+\small
+\caption{本文工作相对于最接近研究方向的定位。}
+\label{tab:prior}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.205\linewidth}*{5}{>{\centering\arraybackslash}X}@{}}
+\toprule
+研究方向 & 素数多重集键 & 整除过滤 & MITM 连接 & 摆放拼图 & 完整案例研究 \\
+\midrule
+Gödel \cite{godel1931ueber}；Tarau \cite{tarau2008declarative} & 是 & 否 & 否 & 否 & 否 \\
+字母异位词签名 \cite{scipython2018anagram,andersen2026anagram} & 是 & 否 & 否 & 否 & 否 \\
+背包 MITM \cite{horowitz1974computing,schroeppel1981t} & 否 & 否 & 是（加法） & 否 & 否 \\
+精确/彩色覆盖 \cite{knuth2000dancing,rudge2026xcover} & 否 & 否 & 否 & 是 & 否 \\
+拼图打包 \cite{demaine2007jigsaw} & 否 & 否 & 否 & 是 & 否 \\
+\textbf{本文} & 是（经典） & 是（精确） & 是（乘法） & 是（实例） & 是（1{,}103 个目标） \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{有效性与局限}
+\label{sec:threats}
+
+\paragraph{实例范围。}
+案例很小：12{,}288 个完整摆放和 1{,}103 个可达目标。素数编码的常数因子优势在更大的棋盘、更多类型或更密的计数范围上可能不同，尤其是当大整数算术不再适合单个机器字时。第~\ref{sec:necessary} 节的一般界是渐近和定性的；测得的比值特定于本实例和运行时。
+
+\paragraph{运行时与实现。}
+计时来自一台 Windows 11 机器上的 CPython 3.14.5，对 CPU 频率、后台负载和解释器版本敏感。我们用重复最佳轮次和逐目标交错测量来减轻噪声，但微秒级数值应被理解为数量级和比值，而非精确常数。绝对延迟的完整重测留待以后修订；第~\ref{sec:structural} 节的结构分析不依赖运行时。打包和元组基线写得清晰且公平（相同表、相同数据流），但并非穷尽优化活动的产物；专家可能进一步调优它们。工件中的编译 Cython 扩展会降低绝对热路径数值（例如，\texttt{final} 在默认目标上从 $0.287$ 降到 $0.217~\mu\mathrm{s}$，在自定义目标上从 $1.089$ 降到 $0.725~\mu\mathrm{s}$），但它们不改变缓存调用的逻辑下限论证。
+
+\paragraph{下界术语。}
+第~\ref{sec:ablation} 节中的“下限”是特定 CPython 环境中的实测基线，不是无条件的复杂度理论下界。我们陈述的唯一与表示无关的下界是区分 1{,}103 个目标类的直接地址表的信息/鸽巢下界。我们刻意避免声称适用于所有可能算法的普遍下界。
+
+\paragraph{现有技术检索。}
+附录~\ref{app:search} 的检索使用了通用网络搜索、arXiv、Crossref 和 PyPI。它不包括付费数据库全文检索、非英语论坛或对竞赛编程题解的全面评审。因此，“未找到该精确组合”是一个有边界的否定结果，不是优先权或不存在类似游戏的证明。素数编码本身显然属于现有技术 \cite{godel1931ueber,tarau2008declarative,scipython2018anagram,andersen2026anagram}。考虑投稿的读者应把贡献描述为表述、完整验证和消融，而不是发明了素数积编码。
+
+\paragraph{人因范围。}
+第~\ref{sec:human} 节讨论的优势关于代码和正确性论证中不变量的数量及其相互作用。我们没有开展对照实验来衡量程序员学习、编写或调试四种编码的速度，关于进位错误的说法是某个工件历史中的轶事观察。因此，关于理解力的主张应被理解为表示的设计层面结果，而不是测得的生产率效应。
+
+\paragraph{形式验证。}
+抽象算法的正确性在纸面上证明，并在实例的全部可达目标上对若干实现做了穷举检查。实现层面的证明（例如掩码中的位序或字典行为）由测试验证，而不是由机器检查的证明助手验证。独立验证器和穷举比较大大降低了共享错误的风险，但它们不是形式化的精化证明。
+
+\section{结论}
+\label{sec:conclusion}
+我们沿着引入、优化和实现的线索追踪了素数积提升。引入 $\varphi(\mathbf c)=\prod_i p_i^{c_i}$ 把计数向量的加法变成整数乘法，把逐分量序变成整除关系，因此部分可行性就是精确检验 $T\bmod P=0$，残差查找使用精确商 $T/P$。把这些恒等式转化为 MITM 连接，得到一小组优化规则：预计算部分积，在右表插入和左端探测之前过滤，并直接把商用作互补键。在实现中，同一种表示统一了部分编码、可行性证书、哈希键和补数，因此核心连接不需要字段布局、guard bit 或借位规则。第~\ref{sec:human} 节把这一点作为设计层面结果呈现，由最小核心和不变量对比支持，并标出了这种简洁性在哪里停止。
+
+算术层也适合手算。目标或部分编码由至多九个素数组成，可行性通过约去素因子来检验，残差无需长除法即可得到。搜索层则不适合手算：88 个象限乘积是合理的表格工作，每侧 336 个半配置已经很长，而完整的 1{,}103 目标评估超出纸笔范围。
+
+在完全枚举的 12{,}288 摆放实例上，该优化具有可测量的常数因子价值：手工优化的 guard-bit 打包求解器、未过滤打包求解器和元组向量的未缓存中位时间分别是素数积的 $1.22\times$、$1.94\times$ 和 $9.06\times$。所有编码仍然精确，并共享相同的 MITM 结构；关于可变 $m$ 和大键的渐近限定见第~\ref{sec:algorithm} 节。结构分解把整数打包、提前过滤和键宽区分为不同的贡献因素。同一分析标出了边界：1{,}103 键空间界、缓存调用下限和导入主导的冷启动都与表示无关，替代编码也能在不使用素数积的情况下实现相同算法。素数分解多重集键是经典的；可辩护的贡献是精确的过滤—连接表述、实现分析、完整验证，以及把常数因子收益与必要性分开的消融。
+
+\section*{数据与代码可用性}
+评估使用公开仓库 \texttt{boltomli/PicatEuler} 的 \texttt{others/HideAndSeek} 目录 \cite{li2026hideandseek}。工件中原始的素数积求解器可追溯到提交 \texttt{f78109b}（2016 年 12 月 4 日）；独立验证器和用于计时的求解器变体位于后续提交中，报告状态为提交 \texttt{59c9e1d}。编码消融脚本、其 JSON 输出和日志位于同一工作副本的 \texttt{paper/} 目录（\texttt{ablation\_encoding.py}、\texttt{ablation\_results.json} 和 \texttt{results/}）。报告结果所用的命令（在仓库根目录用项目虚拟环境解释器 CPython 3.14.5 运行）如下：
+\begin{verbatim}
+python verify_proof.py
+python test_solvers.py
+python bench_lower_bound.py
+python paper/ablation_encoding.py
+\end{verbatim}
+消融脚本从父目录读取求解器表，并把 JSON 汇总写到自身旁边。包布局、构建方法和复现说明见 \texttt{paper/README.md}。
+
+\section*{作者贡献}
+Song Li：提出素数积表述的概念、软件、验证、实验和写作。
+
+\section*{利益冲突声明}
+作者声明不存在财务或非财务利益冲突。
+
+\section*{致谢}
+作者感谢公开仓库的维护者和贡献者，以及用于工件和论文的开源 Python 与 \LaTeX{} 工具链。本研究未获得外部资助。
+
+\appendix
+
+\section{现有技术检索方案}
+\label{app:search}
+检索于 2026 年 12 月 18--19 日进行，使用了通用网络搜索引擎、arXiv、Crossref 和 PyPI。以下列出检索词族；引号中的字符串按输入形式显示（仅做少量规范化）：
+{\sloppy
+\begin{itemize}[leftmargin=1.3em,itemsep=1pt]
+  \item \texttt{"prime product" encoding puzzle counts algorithm}；
+  \item \texttt{"product of primes" encode multiset / anagram / "number of" letters}；
+  \item \texttt{"prime factorization" encoding "meet in the middle" subset}；
+  \item \texttt{"multiplicative encoding" multiset prime factors algorithm}；
+  \item \texttt{"prime" encoding vector exponents divisibility "meet-in-the-middle"}；
+  \item \texttt{"colored exact cover" OR "multicolored exact cover" algorithm}；
+  \item \texttt{"multidimensional subset sum" meet-in-the-middle algorithm}；
+  \item \texttt{Knuth "Dancing links" arXiv}；\texttt{Gödel numbering prime factorization encode finite multisets}；
+  \item \texttt{"Hide and Seek" puzzle "Gazelle" "Rhino" "Zebra"}；\texttt{"Hide\&Seek" puzzle board quadrants masks "prime"}；
+  \item \texttt{"cover" "cutouts" puzzle "reveal" animals board 6x6}；\texttt{"stencil" puzzle "cover" grid reveal specified counts game}；
+  \item \texttt{"Safari Hide \& Seek"} \texttt{SmartGames SG 101}；
+  \texttt{SmartGames archive} \texttt{"Hide \& Seek Safari"}；
+  \item \texttt{Raf Peeters "Hide and Seek Safari" design notes}；
+  \item 经典参考文献的 Crossref DOI 元数据和 BibTeX 记录；\texttt{xcover} 的 PyPI 页面和文档；Knuth 和 Tarau 的 arXiv 摘要页。
+\end{itemize}
+}
+针对动物模板拼图的初始精确实例检索返回了不相关的娱乐和儿童页面，宽泛短语“Hide and Seek puzzle”又被无关标题严重污染。随后使用包装标题、SKU 和设计者进行检索，确定了商业来源：SmartGames 存档列出 \emph{Hide \& Seek Safari}，SKU SG 101，2005，Classic Games，已停产 \cite{smartgamesSafari2005}；设计者笔记描述四块模板、3,072 个摆放和 48 个挑战 \cite{peetersHideSeek}。没有索引页面描述四块 $6\times6$ 实例的素数积求解器。相反，素数积多重集键很容易在字母异位词讨论 \cite{scipython2018anagram,andersen2026anagram} 和形式编码文献 \cite{tarau2008declarative} 中找到。这种不对称是本文保守算法新颖性主张的依据。
+
+\section{验证输出与实例细节}
+\label{app:verify}
+下面复现独立验证器的输出（仅在空白上做了删节）。它逐单元格枚举所有摆放而不使用素数积，检查每个形状的轨道—稳定子关系，验证素数编码在 $[0..9]^5$ 全部 $10^5$ 个向量上的单射性，并对每个可达目标比较工件中十一个求解器变体的完整物理摆解集。
+
+\begin{verbatim}
+P1  Orientation completeness (orbit-stabilizer under D4)
+    shape 1: |orbit|= 8  |stabilizer|=1  |orbit|*|stab|=8
+    shape 2: |orbit|= 2  |stabilizer|=4  |orbit|*|stab|=8
+    shape 3: |orbit|= 4  |stabilizer|=2  |orbit|*|stab|=8
+    shape 4: |orbit|= 8  |stabilizer|=1  |orbit|*|stab|=8
+    distinct orientation masks: 22; holes per shape: [3, 2, 2, 2] (total 9)
+    PASS
+P2  Prime-encoding injectivity
+    [0..9]^5 vectors: 100000, distinct products: 100000 (bijection)
+    all 1103 reachable products factor back to valid count vectors
+    PASS
+P3  Exhaustive search space (independent cell-by-cell enumeration)
+    placements: 12288 (all physically distinct)
+    reachable targets: 1103
+    default target solutions: 13, allocation dist: [2, 3, 8]
+    visible-animal histogram over all 12288 configs:
+      [(3, 40), (4, 412), (5, 1732), (6, 3736),
+       (7, 4144), (8, 1996), (9, 228)]
+    PASS
+P4  Solution-set exactness for all 1103 reachable targets
+    checked 1103 targets x 11 solvers (v2 on 27 sampled targets) -- all equal
+    PASS
+P5  Minimality facts
+    default target: 9 holes - 8 animals = 1 empty cell in EVERY solution
+    minimum animals revealed over all 12288 placements: 3
+      (witness shapes (0, 1, 2, 3), masks (70, 40, 144, 12))
+    reachable targets: 1103; min positive solution count: 1
+      (122 unique-solution targets); max: 78 (target counts (1, 2, 1, 1, 1))
+    PASS
+ALL PROOF CHECKS PASSED
+\end{verbatim}
+
+P3 中的可见动物直方图之和为 $40+412+1732+3736+4144+1996+228=12{,}288$，符合预期。解数最多的目标是 $(1,2,1,1,1)$，编码为 $2\cdot3^2\cdot5\cdot7\cdot11=6{,}930$，有 78 个解。最少可见动物数为 3，例如可由上面列出的见证掩码达到；由于每个摆放恰好暴露 9 个单元格，最多空单元格数为 6。
+
+\section*{补充表格与日志}
+消融脚本和下界脚本的完整原始输出与论文一起保存在 \path{results/ablation.txt} 和 \path{results/lower_bound.txt}。JSON 文件 \texttt{ablation\_results.json} 记录了表~\ref{tab:uncached}--\ref{tab:keys} 所用的各方法中位数、均值、百分位数、配对比值、键统计量和过滤选择性数值。
+
+\begin{thebibliography}{99}
+\small
+
+\bibitem{smartgamesSafari2005}
+SmartGames.
+\newblock \emph{Hide \& Seek Safari} (packaged as \emph{Safari Hide \& Seek}), SKU SG 101, Classic Games, 2005 [EB/OL]. Designed by Raf Peeters.
+\newblock Product archive, \url{https://smartgames.eu/uk/smartgames-archive} (accessed 19 December 2026); packaging image, \url{https://d32bxxnq6qs937.cloudfront.net/sites/default/files/SG-101-H%26SSafari-%28pack%29.jpg}.
+
+\bibitem{peetersHideSeek}
+R.~Peeters.
+\newblock The story behind the creation of Hide \& Seek Safari and Pirates[EB/OL].
+\newblock Design notes, SmartGames and Puzzles, \url{https://smartgamesandpuzzles.com/hide-and-seek.html} (accessed 19 December 2026).
+
+\bibitem{li2026hideandseek}
+S.~Li.
+\newblock \texttt{PicatEuler}: HideAndSeek solver, verifier, and benchmarks[EB/OL].
+\newblock GitHub repository, \url{https://github.com/boltomli/PicatEuler/tree/master/others/HideAndSeek} (accessed 18 December 2026).
+\newblock Original prime-product solver in commit \texttt{f78109b} (4 December 2016); reported state at commit \texttt{59c9e1d} (18 December 2026).
+
+\bibitem{andersen2026anagram}
+D.~G. Andersen.
+\newblock 11 nanoseconds per word: Ridiculously over-optimizing anagrams[EB/OL].
+\newblock Blog post, 27 October 2026.
+\newblock \url{https://wiredream.com/anagram-fun/} (accessed 19 December 2026).
+
+\bibitem{hardy2008number}
+G.~H. Hardy and E.~M. Wright.
+\newblock \emph{An Introduction to the Theory of Numbers}[M].
+\newblock Oxford University Press, 6th edition, 2008.
+
+\bibitem{godel1931ueber}
+K.~G\"odel.
+\newblock \"Uber formal unentscheidbare S\"atze der Principia Mathematica und verwandter Systeme I[J].
+\newblock \emph{Monatshefte f\"ur Mathematik und Physik}, 38(1):173--198, 1931.
+\newblock doi:10.1007/BF01700692.
+
+\bibitem{tarau2008declarative}
+P.~Tarau.
+\newblock Declarative combinatorics: Isomorphisms, hylomorphisms and hereditarily finite data types in Haskell[EB/OL].
+\newblock arXiv:0808.2953, 2008 (revised 2009).
+\newblock \url{https://arxiv.org/abs/0808.2953}.
+
+\bibitem{papadakis2021universal}
+I.~N. M. Papadakis.
+\newblock On the universal encoding optimality of primes[J].
+\newblock \emph{Mathematics}, 9(24):3155, 2021.
+\newblock doi:10.3390/math9243155.
+
+\bibitem{scipython2018anagram}
+Scipython.
+\newblock Using prime numbers to determine if two words are anagrams[EB/OL].
+\newblock Blog post, 1 February 2018.
+\newblock \url{https://scipython.com/blog/using-prime-numbers-to-determine-if-two-words-are-anagrams/} (accessed 18 December 2026).
+
+\bibitem{wilf1994generatingfunctionology}
+H.~S. Wilf.
+\newblock \emph{generatingfunctionology}[M].
+\newblock Academic Press, 2nd edition, 1994.
+
+\bibitem{horowitz1974computing}
+E.~Horowitz and S.~Sahni.
+\newblock Computing partitions with applications to the knapsack problem[J].
+\newblock \emph{Journal of the ACM}, 21(2):277--292, 1974.
+\newblock doi:10.1145/321812.321823.
+
+\bibitem{schroeppel1981t}
+R.~Schroeppel and A.~Shamir.
+\newblock A $T=O(2^{n/2})$, $S=O(2^{n/4})$ algorithm for certain NP-complete problems[J].
+\newblock \emph{SIAM Journal on Computing}, 10(3):456--464, 1981.
+\newblock doi:10.1137/0210033.
+
+\bibitem{diffie1977exhaustive}
+W.~Diffie and M.~E. Hellman.
+\newblock Exhaustive cryptanalysis of the NBS data encryption standard[J].
+\newblock \emph{Computer}, 10(6):74--84, 1977.
+\newblock doi:10.1109/C-M.1977.217750.
+
+\bibitem{karp1972reducibility}
+R.~M. Karp.
+\newblock Reducibility among combinatorial problems[C].
+\newblock In \emph{Complexity of Computer Computations}, pages 85--103. Springer, 1972.
+\newblock doi:10.1007/978-1-4684-2001-2\_9.
+
+\bibitem{kellerer2004knapsack}
+H.~Kellerer, U.~Pferschy, and D.~Pisinger.
+\newblock \emph{Knapsack Problems}[M].
+\newblock Springer, 2004.
+\newblock doi:10.1007/978-3-540-24777-7.
+
+\bibitem{knuth2000dancing}
+D.~E. Knuth.
+\newblock Dancing links[C].
+\newblock \emph{Millennial Perspectives in Computer Science}, pages 187--214, 2000.
+\newblock arXiv:cs/0011047.
+
+\bibitem{knuth2011taocp}
+D.~E. Knuth.
+\newblock \emph{The Art of Computer Programming, Volume 4A: Combinatorial Algorithms, Part 1}[M].
+\newblock Addison-Wesley, 2011.
+
+\bibitem{rudge2026xcover}
+J.~F. Rudge.
+\newblock \texttt{xcover}: Exact cover with colors, version 0.2.6, 2026[EB/OL].
+\newblock Python Package Index, \url{https://pypi.org/project/xcover/} (accessed 19 December 2026).
+
+\bibitem{rossi2006handbook}
+F.~Rossi, P.~van Beek, and T.~Walsh, editors.
+\newblock \emph{Handbook of Constraint Programming}[M].
+\newblock Elsevier, 2006.
+
+\bibitem{demaine2007jigsaw}
+E.~D. Demaine and M.~L. Demaine.
+\newblock Jigsaw puzzles, edge matching, and polyomino packing: Connections and complexity[J].
+\newblock \emph{Graphs and Combinatorics}, 23(Suppl.~1):195--208, 2007.
+\newblock doi:10.1007/s00373-007-0713-4.
+
+\end{thebibliography}
+
+\end{document}
+
+
+

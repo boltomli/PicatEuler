@@ -1,0 +1,38 @@
+========================================================================
+  Hide and Seek — Completeness & Minimality Verification
+========================================================================
+
+P1  Orientation completeness (orbit-stabilizer under D4)
+    shape 1: |orbit|= 8  |stabilizer|=1  |orbit|*|stab|=8
+    shape 2: |orbit|= 2  |stabilizer|=4  |orbit|*|stab|=8
+    shape 3: |orbit|= 4  |stabilizer|=2  |orbit|*|stab|=8
+    shape 4: |orbit|= 8  |stabilizer|=1  |orbit|*|stab|=8
+    distinct orientation masks: 22; holes per shape: [3, 2, 2, 2] (total 9)
+    PASS
+
+P2  Prime-encoding injectivity
+    [0..9]^5 vectors: 100000, distinct products: 100000 (bijection)
+    all 1103 reachable products factor back to valid count vectors
+    PASS
+
+P3  Exhaustive search space (independent cell-by-cell enumeration)
+    placements: 12288 (all physically distinct)
+    reachable targets: 1103
+    default target solutions: 13, allocation dist: [2, 3, 8]
+    visible-animal histogram over all 12288 configs: [(3, 40), (4, 412), (5, 1732), (6, 3736), (7, 4144), (8, 1996), (9, 228)]
+    PASS
+
+P4  Solution-set exactness for all 1103 reachable targets
+    checked 1103 targets x 11 solvers (v2 on 27 sampled targets) — all equal
+    PASS
+
+P5  Minimality facts
+    default target: 9 holes - 8 animals = 1 empty cell in EVERY solution (forced, hence minimal)
+    minimum animals revealed over all 12288 placements: 3 (witness shapes (0, 1, 2, 3), masks (70, 40, 144, 12))
+    forced by 9 holes: max possible empty cells = 9 - 3 = 6
+    reachable targets: 1103; min positive solution count: 1 (122 unique-solution targets); max: 78 (target counts (1, 2, 1, 1, 1))
+    PASS
+
+========================================================================
+  ALL PROOF CHECKS PASSED
+========================================================================

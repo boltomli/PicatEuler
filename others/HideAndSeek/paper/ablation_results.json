@@ -1,0 +1,106 @@
+{
+  "python": "3.14.5",
+  "platform": "win32",
+  "parse_us": {
+    "dict -> prime (p**c)": 0.7487319999199826,
+    "dict -> prime (power LUT)": 0.6002394999086391,
+    "dict -> packed32 LUT": 0.587814499886008,
+    "dict -> packed64 LUT": 0.5188110000744928,
+    "dict -> 5-tuple": 0.55014650002704
+  },
+  "hot_us": {
+    "noop()": 0.036721999931614846,
+    "arg_ret_const(dict) [call+arg+return]": 0.09411899984115735,
+    "arg_ret_copy(dict) [call+arg+list copy]": 0.14424399996642023,
+    "dict.get+list copy [cached-table floor]": 0.17904700012877584,
+    "final.solve(None), prime, cached": 0.2868359998683445,
+    "final.solve(dict), prime, cached": 1.0890930000459775,
+    "packed32.solve(None), cached": 0.21687200001906604,
+    "packed32.solve(dict), cached": 0.9326620001229458
+  },
+  "uncached_us": {
+    "prime": {
+      "mean": 84.68177697189483,
+      "median": 80.8,
+      "p10": 46.2,
+      "p90": 128.3,
+      "min": 18.4,
+      "max": 204.2
+    },
+    "packed32": {
+      "mean": 158.06618313689935,
+      "median": 158.2,
+      "p10": 129.3,
+      "p90": 184.7,
+      "min": 99.9,
+      "max": 246.5
+    },
+    "packed64_swar": {
+      "mean": 102.41622846781505,
+      "median": 98.0,
+      "p10": 58.0,
+      "p90": 150.3,
+      "min": 22.0,
+      "max": 218.8
+    },
+    "tuple": {
+      "mean": 741.2954669084315,
+      "median": 750.3,
+      "p10": 620.4,
+      "p90": 844.5,
+      "min": 490.1,
+      "max": 942.1
+    }
+  },
+  "paired_packed32_over_prime": {
+    "median": 1.9372862029646523,
+    "mean": 2.1146700607655378,
+    "p10": 1.3298267326732673,
+    "p90": 3.1008695652173914
+  },
+  "paired_packed64_swar_over_prime": {
+    "median": 1.217966573816156,
+    "mean": 1.2217707222955054,
+    "p10": 1.0953545232273838,
+    "p90": 1.356015779092702
+  },
+  "paired_tuple_over_prime": {
+    "median": 9.05732484076433,
+    "mean": 10.061283411913124,
+    "p10": 5.898744769874477,
+    "p90": 15.443298969072165
+  },
+  "key_stats": {
+    "prime": {
+      "min": 4,
+      "median": 16,
+      "mean": 15.85040797824116,
+      "max": 26,
+      "max_value": 53805675
+    },
+    "packed32": {
+      "min": 2,
+      "median": 21,
+      "mean": 19.628286491387126,
+      "max": 23,
+      "max_value": 5276704
+    },
+    "packed64": {
+      "min": 2,
+      "median": 25,
+      "mean": 23.208522212148686,
+      "max": 27,
+      "max_value": 84152384
+    },
+    "entropy_bits": 10.107217075591382
+  },
+  "filter_stats": {
+    "combos_per_half": 336,
+    "q23_mean_pass": 91.74705349048051,
+    "q23_mean_pass_pct": 27.30567068169063,
+    "q01_mean_pass": 59.00543970988214,
+    "q01_mean_pass_pct": 17.561142770798256,
+    "default_q23_pass": 218,
+    "default_q01_pass": 156
+  }
+}
